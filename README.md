@@ -2,11 +2,21 @@
 
 **Sistema interno de gestão para corretoras de seguros**
 
-> Projeto de Desenvolvimento I — UniSenac | Centro Universitário RS
+> Projeto de Desenvolvimento II — UniSenac | Centro Universitário RS
 > Campus Pelotas · Fecomércio · IFEP · Sesc · Sindicatos Empresariais
 >
 > **Autores:** Natã Hobus Kuhn, Gabriel Schmidt
-> **Orientação:** Profª. Me. Bruna Ribeiro, Prof. Me. Gladimir Catarino
+> **Orientação:** Prof. Angelo Gonçalves da Luz, Prof. Gladimir Catarino
+
+---
+
+## Acesse online
+
+O sistema está publicado em **https://segura-tech.onrender.com**. Entre com um dos [perfis de teste](#perfis-de-teste).
+
+- Hospedagem no plano gratuito do Render. Depois de 15 minutos sem uso o servidor "dorme", e o primeiro acesso leva cerca de 50 segundos.
+- O disco do plano gratuito não é permanente: a cada reinício o banco volta aos dados de demonstração (`SEED_DEMO_DATA=1`).
+- O assistente Segu só responde quando a variável `OPENROUTER_API_KEY` está configurada no Render.
 
 ---
 
@@ -249,6 +259,15 @@ Na tela de login, as teclas `v`, `e`, `s` e `g` preenchem o usuário e a senha d
 - **Emissão:** como vendedor, crie uma proposta (ou use Seguro novo) e envie; como emissão, aprove ou devolva; acompanhe o histórico.
 - **Sinistro:** como vendedor, crie um rascunho e envie ao agente; como agente, assuma, devolva por pendência ou comunique; depois confira o sinistro em Acompanhar.
 
+### Publicar no Render
+
+1. **New → Web Service**, conectando este repositório (branch `main`, Language **Python 3**).
+2. Build command: `pip install flask flask-cors python-dotenv requests gunicorn`
+3. Start command: `gunicorn server:app --workers 1 --threads 4 --bind 0.0.0.0:$PORT`
+4. Variáveis: `SEED_DEMO_DATA=1`, `OPENROUTER_MODEL` e, para o Segu, `OPENROUTER_API_KEY`.
+
+Use **um único worker**: o SQLite e o controle de tentativas de login ficam no próprio processo.
+
 ### Limpar os dados de teste
 
 Com o servidor parado:
@@ -304,7 +323,7 @@ Roteiro completo de testes em `API_TESTS.sh`.
 
 ## Estado atual e próximos passos
 
-Este é um **protótipo funcional** do Projeto de Desenvolvimento I. Pontos mapeados para evoluir:
+Este é um **protótipo funcional** do Projeto de Desenvolvimento II. Pontos mapeados para evoluir:
 
 - Validar os dígitos verificadores do CPF, além da quantidade de números.
 - Permitir ao vendedor remover um anexo enviado por engano.
@@ -316,4 +335,4 @@ Este é um **protótipo funcional** do Projeto de Desenvolvimento I. Pontos mape
 
 ## Licença
 
-Projeto acadêmico desenvolvido para a disciplina de Projeto de Desenvolvimento I — UniSenac.
+Projeto acadêmico desenvolvido para a disciplina de Projeto de Desenvolvimento II — UniSenac.
