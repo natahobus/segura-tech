@@ -149,6 +149,40 @@ def log_proposal_history(proposal_id, event, actor):
     )
 
 
+# ─────────────────────────────────────────────
+# Notificações
+# ─────────────────────────────────────────────
+def agora_utc():
+    return datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S')
+
+
+def usuarios_do_perfil(role):
+    return [r['username'] for r in db_all(
+        "SELECT username FROM users WHERE role=? AND COALESCE(active, 1)=1", (role,))]
+
+
+def notificar(destinatarios, tipo, titulo, mensagem='', link='', ator=None):
+    """Cria uma notificação para cada destinatário (usernames).
+
+    Quem fez a ação (ator) não recebe aviso da própria ação, e usuários que não
+    existem ou estão desativados são ignorados.
+    """
+    if isinstance(destinatarios, str):
+        destinatarios = [destinatarios]
+    ativos = {r['username'] for r in db_all("SELECT username FROM users WHERE COALESCE(active, 1)=1")}
+    criado = agora_utc()
+    enviados = set()
+    for usuario in destinatarios or []:
+        usuario = str(usuario or '').strip()
+        if not usuario or usuario == ator or usuario in enviados or usuario not in ativos:
+            continue
+        enviados.add(usuario)
+        db_run(
+            "INSERT INTO notifications (recipient,type,title,message,link,created_at) VALUES (?,?,?,?,?,?)",
+            (usuario, tipo, titulo[:200], (mensagem or '')[:500], link or '', criado)
+        )
+
+
 def hash_password(value):
     return generate_password_hash(value, method='pbkdf2:sha256')
 
@@ -309,6 +343,17 @@ def init_db():
             actor TEXT,
             FOREIGN KEY(proposal_id) REFERENCES proposals(id)
         );
+        CREATE TABLE IF NOT EXISTS notifications (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            recipient TEXT NOT NULL,
+            type TEXT,
+            title TEXT,
+            message TEXT,
+            link TEXT,
+            created_at TEXT,
+            read_at TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_notifications_recipient ON notifications(recipient, read_at);
     """)
 
     existing_sinistro_columns = {row[1] for row in c.execute("PRAGMA table_info(sinistros)").fetchall()}
@@ -373,6 +418,11 @@ def init_db():
     for column, definition in policy_columns.items():
         if column not in existing_policy_columns:
             c.execute(f"ALTER TABLE policies ADD COLUMN {column} {definition}")
+
+    existing_user_columns = {row[1] for row in c.execute("PRAGMA table_info(users)").fetchall()}
+    for column, definition in {'active': "INTEGER DEFAULT 1", 'createdAt': "TEXT"}.items():
+        if column not in existing_user_columns:
+            c.execute(f"ALTER TABLE users ADD COLUMN {column} {definition}")
 
     # Migrar status antigos de propostas
     c.execute("UPDATE proposals SET status='Em elaboração' WHERE status='Pendente'")
@@ -471,7 +521,7 @@ def get_user_by_token(token):
     db_run("DELETE FROM sessions WHERE created_at <= ?", (cutoff,))
     return db_get(
         "SELECT u.* FROM users u JOIN sessions s ON s.user_id=u.id "
-        "WHERE s.token=? AND s.created_at > ?",
+        "WHERE s.token=? AND s.created_at > ? AND COALESCE(u.active, 1)=1",
         (token, cutoff)
     )
 
@@ -693,6 +743,9 @@ def api_login():
             return jsonify(message='Muitas tentativas de login. Tente novamente em alguns minutos.'), 429
         return jsonify(message='Usuário ou senha incorretos.'), 401
 
+    if not int(user.get('active') if user.get('active') is not None else 1):
+        return jsonify(message='Usuário desativado. Fale com o gestor.'), 403
+
     if not user['password'].startswith(('pbkdf2:', 'scrypt:', 'argon2:')):
         db_run("UPDATE users SET password=? WHERE id=?", (hash_password(password), user['id']))
 
@@ -809,7 +862,7 @@ def api_create_lead():
     if err:
         return jsonify(message=err), 400
 
-    seller = db_get("SELECT username FROM users WHERE username=? AND role='vendedor'", (owner,))
+    seller = db_get("SELECT username FROM users WHERE username=? AND role='vendedor' AND COALESCE(active, 1)=1", (owner,))
     if not seller:
         return jsonify(message='Vendedor não encontrado.'), 404
 
@@ -819,6 +872,7 @@ def api_create_lead():
         (client, phone, source, 'Novo', owner, notes, u['username'], created_at)
     )
     lead = db_get("SELECT * FROM leads WHERE id=?", (lid,))
+    notificar(owner, 'indicacao', f'Nova indicação: {client}', notes, 'screen:indicacoes', ator=u['username'])
     print(f"[INFO] Indicação enviada para {owner}: {client}")
     return jsonify(lead), 201
 
@@ -846,6 +900,11 @@ def api_update_lead_status(lid):
     else:
         db_run("UPDATE leads SET status=? WHERE id=?", (status, lid))
     updated = db_get("SELECT * FROM leads WHERE id=?", (lid,))
+    if status in ('Fechado', 'Não fechado') and status != lead['status']:
+        destino = [lead.get('createdBy')] if lead.get('createdBy') in usuarios_do_perfil('gestor') else usuarios_do_perfil('gestor')
+        notificar(destino, 'indicacao', f"Indicação {status.lower()}: {lead['client']}",
+                  f"{u['name']} marcou a indicação como {status}." + (f" {notes}" if notes else ''),
+                  'screen:indicacoes', ator=u['username'])
     print(f"[INFO] Status da indicação {lid} atualizado para {status} por {u['username']}")
     return jsonify(updated)
 
@@ -1037,6 +1096,9 @@ def api_proposta_send(pid):
     was_devolvida = prop['status'] == 'Devolvida'
     db_run("UPDATE proposals SET status=? WHERE id=?", ('Aguardando emissão', pid))
     log_proposal_history(pid, 'Proposta reenviada para emissão' if was_devolvida else 'Proposta enviada para emissão', u['name'])
+    notificar(usuarios_do_perfil('emissao'), 'proposta',
+              ('Proposta corrigida e reenviada: ' if was_devolvida else 'Nova proposta na fila: ') + str(prop['client']),
+              f"{prop['insurer']} · {prop['type']} · enviada por {u['name']}", f'proposta:{pid}', ator=u['username'])
     updated = db_get("SELECT * FROM proposals WHERE id=?", (pid,))
     print(f"[INFO] Proposta {pid} enviada para emissão por {u['username']}")
     return jsonify(updated)
@@ -1083,6 +1145,8 @@ def api_proposta_emit(pid):
 
     db_run("UPDATE proposals SET status=?, policyNumber=? WHERE id=?", ('Emitida', policy_number, pid))
     log_proposal_history(pid, f'Apólice {policy_number} anexada — status Emitida', u['name'])
+    notificar(prop['seller'], 'proposta', f"Apólice emitida: {prop['client']}",
+              f"Apólice {policy_number} ({prop['insurer']}) emitida por {u['name']}.", 'screen:apolice', ator=u['username'])
     updated = db_get("SELECT * FROM proposals WHERE id=?", (pid,))
     print(f"[INFO] Proposta {pid} emitida: {policy_number} por {u['username']}")
     return jsonify(updated)
@@ -1125,6 +1189,8 @@ def api_reject(pid):
 
     db_run("UPDATE proposals SET status=?, notes=? WHERE id=?", ('Devolvida', notes, pid))
     log_proposal_history(pid, f'Proposta devolvida — {notes}', u['name'])
+    notificar(prop['seller'], 'proposta', f"Proposta devolvida: {prop['client']}",
+              f"Motivo: {notes}", 'screen:seguros', ator=u['username'])
     print(f"[INFO] Proposta devolvida: {prop['policyNumber']} por {u['username']}")
     return jsonify({**prop, 'status': 'Devolvida', 'notes': notes})
 
@@ -1305,6 +1371,13 @@ def api_policy_status(pid):
             db_run('UPDATE policies SET status=?, returnReason=? WHERE id=?', (status, return_reason or '', pid))
 
     updated = db_get('SELECT * FROM policies WHERE id=?', (pid,))
+    if status != policy.get('status'):
+        if u['role'] == 'gestor' and status == 'Renovação solicitada':
+            notificar(policy.get('seller'), 'renovacao', f"Renovação para você: {policy['client']}",
+                      f"Apólice {policy['number']} · vigência até {updated.get('end') or '-'}", 'screen:renovacao', ator=u['username'])
+        elif u['role'] == 'vendedor' and status == 'Não renovada':
+            notificar(usuarios_do_perfil('gestor'), 'renovacao', f"Não renovada: {policy['client']}",
+                      f"{u['name']} informou: {return_reason}", 'screen:renovacao', ator=u['username'])
     print(f"[INFO] Apólice {pid} atualizada para status {status} por {u['username']}")
     return jsonify(updated)
 
@@ -1386,7 +1459,7 @@ def api_policy_upload(pid):
             return jsonify(message='Vendedor não pode reatribuir apólice nem alterar o vendedor no upload.'), 403
         if not seller:
             return jsonify(message='Informe o vendedor para enviar a renovação.'), 400
-        seller_user = db_get("SELECT username FROM users WHERE username=? AND role='vendedor'", (seller,))
+        seller_user = db_get("SELECT username FROM users WHERE username=? AND role='vendedor' AND COALESCE(active, 1)=1", (seller,))
         if not seller_user:
             return jsonify(message='Vendedor inválido.'), 400
 
@@ -1445,7 +1518,7 @@ def api_create_renewal():
     if not seller:
         return jsonify(message='Informe o vendedor para enviar a renovação.'), 400
 
-    seller_user = db_get("SELECT username FROM users WHERE username=? AND role='vendedor'", (seller,))
+    seller_user = db_get("SELECT username FROM users WHERE username=? AND role='vendedor' AND COALESCE(active, 1)=1", (seller,))
     if not seller_user:
         return jsonify(message='Vendedor inválido.'), 400
 
@@ -1465,6 +1538,8 @@ def api_create_renewal():
         (number, client, cpf, insurer, ptype, start_date, end_date, premium, 'Renovação solicitada', seller, phone, pdf_filename, pdf_original)
     )
     created = db_get('SELECT * FROM policies WHERE id=?', (pid,))
+    notificar(seller, 'renovacao', f'Nova renovação para você: {client}',
+              f'{insurer} · vigência até {end_date}', 'screen:renovacao', ator=u['username'])
     print(f"[INFO] Renovação criada pelo gestor {u['username']} para vendedor {seller}: apólice {number}")
     return jsonify(created), 201
 
@@ -1472,7 +1547,7 @@ def api_create_renewal():
 @app.get('/api/vendedores')
 @auth_required
 def api_vendedores():
-    sellers = db_all("SELECT username, name FROM users WHERE role='vendedor'")
+    sellers = db_all("SELECT username, name FROM users WHERE role='vendedor' AND COALESCE(active, 1)=1")
     return jsonify(sellers)
 
 
@@ -1932,6 +2007,10 @@ def api_sinistro_enviar(sid):
         "INSERT INTO sinistro_history (sinistro_id,date,event,actor) VALUES (?,?,?,?)",
         (sid, now, 'Sinistro enviado ao agente', u['name'])
     )
+    reenvio = str(sinistro.get('status') or '') == 'Aguardando documentos'
+    notificar(usuarios_do_perfil('sinistro'), 'sinistro',
+              ('Documentos enviados: ' if reenvio else 'Novo sinistro para assumir: ') + str(sinistro.get('client') or ''),
+              f"Protocolo {sinistro.get('protocol')} · enviado por {u['name']}", f'sinistro:{sid}', ator=u['username'])
     return jsonify(db_get("SELECT * FROM sinistros WHERE id=?", (sid,)))
 
 
@@ -1958,6 +2037,8 @@ def api_sinistro_assumir(sid):
         "INSERT INTO sinistro_history (sinistro_id,date,event,actor) VALUES (?,?,?,?)",
         (sid, now, f'Sinistro assumido por {u["name"]}', u['name'])
     )
+    notificar(sinistro.get('seller'), 'sinistro', f"Sinistro assumido: {sinistro.get('client')}",
+              f"{u['name']} assumiu o protocolo {sinistro.get('protocol')}.", f'sinistro:{sid}', ator=u['username'])
     updated = db_get("SELECT * FROM sinistros WHERE id=?", (sid,))
     updated['assumidoPor'] = u['username']
     return jsonify(updated)
@@ -1992,6 +2073,8 @@ def api_sinistro_pendencia(sid):
         "INSERT INTO sinistro_history (sinistro_id,date,event,actor) VALUES (?,?,?,?)",
         (sid, now, f'Pendência registrada: {motivo}', u['name'])
     )
+    notificar(sinistro.get('seller'), 'sinistro', f"Pendência no sinistro: {sinistro.get('client')}",
+              f"Motivo: {motivo}", f'sinistro:{sid}', ator=u['username'])
     return jsonify(db_get("SELECT * FROM sinistros WHERE id=?", (sid,)))
 
 
@@ -2026,6 +2109,8 @@ def api_sinistro_comunicar(sid):
         "INSERT INTO sinistro_history (sinistro_id,date,event,actor) VALUES (?,?,?,?)",
         (sid, now, f'Sinistro comunicado à seguradora: {numero_sinistro}', u['name'])
     )
+    notificar(sinistro.get('seller'), 'sinistro', f"Sinistro comunicado: {sinistro.get('client')}",
+              f"Número na seguradora: {numero_sinistro}", f'sinistro:{sid}', ator=u['username'])
     return jsonify(db_get("SELECT * FROM sinistros WHERE id=?", (sid,)))
 
 
@@ -2098,10 +2183,489 @@ def api_finalizar_sinistro(sid):
         "INSERT INTO sinistro_history (sinistro_id,date,event,actor) VALUES (?,?,?,?)",
         (sid, finalized_at, 'Sinistro finalizado', u['name'])
     )
+    notificar(sinistro.get('seller'), 'sinistro', f"Sinistro finalizado: {sinistro.get('client')}",
+              f"Protocolo {sinistro.get('protocol')} finalizado por {u['name']}.", f'sinistro:{sid}', ator=u['username'])
     
     updated = db_get("SELECT * FROM sinistros WHERE id=?", (sid,))
     print(f"[INFO] Sinistro {sid} finalizado por {u['username']}")
     return jsonify(updated)
+
+
+# ─────────────────────────────────────────────
+# Notificações por perfil
+# ─────────────────────────────────────────────
+@app.get('/api/notificacoes')
+@auth_required
+def api_notificacoes():
+    u = g.user
+    itens = db_all(
+        "SELECT * FROM notifications WHERE recipient=? ORDER BY id DESC LIMIT 30",
+        (u['username'],)
+    )
+    nao_lidas = db_get(
+        "SELECT COUNT(*) AS total FROM notifications WHERE recipient=? AND read_at IS NULL",
+        (u['username'],)
+    )
+    return jsonify(itens=itens, naoLidas=(nao_lidas or {}).get('total', 0))
+
+
+@app.post('/api/notificacoes/<int:nid>/lida')
+@auth_required
+def api_notificacao_lida(nid):
+    u = g.user
+    nota = db_get("SELECT * FROM notifications WHERE id=? AND recipient=?", (nid, u['username']))
+    if not nota:
+        return jsonify(message='Notificação não encontrada.'), 404
+    if not nota.get('read_at'):
+        db_run("UPDATE notifications SET read_at=? WHERE id=?", (agora_utc(), nid))
+    return jsonify(success=True)
+
+
+@app.post('/api/notificacoes/lidas')
+@auth_required
+def api_notificacoes_todas_lidas():
+    u = g.user
+    db_run("UPDATE notifications SET read_at=? WHERE recipient=? AND read_at IS NULL", (agora_utc(), u['username']))
+    return jsonify(success=True)
+
+
+# ─────────────────────────────────────────────
+# Alertas de prazo (calculados na hora, sem tarefa agendada)
+# ─────────────────────────────────────────────
+PRAZO_RENOVACAO_DIAS = 30        # avisar renovações que vencem em até 30 dias
+PRAZO_EMISSAO_HORAS = 48         # proposta parada na fila da emissão
+PRAZO_SINISTRO_HORAS = 24        # sinistro enviado e ainda não assumido
+PRAZO_INDICACAO_DIAS = 3         # indicação nova sem contato
+STATUS_RENOVACAO_RESOLVIDA = ('Renovação solicitada', 'Não renovada', 'Finalizado', 'Fechado')
+
+
+def parse_data(valor):
+    """Aceita 'AAAA-MM-DD' ou 'AAAA-MM-DD HH:MM:SS' (UTC) e devolve datetime com fuso."""
+    texto = str(valor or '').strip().replace('T', ' ')
+    for formato in ('%Y-%m-%d %H:%M:%S', '%Y-%m-%d %H:%M', '%Y-%m-%d'):
+        try:
+            return datetime.strptime(texto[:19], formato).replace(tzinfo=timezone.utc)
+        except ValueError:
+            continue
+    return None
+
+
+def horas_desde(valor, agora=None):
+    data = parse_data(valor)
+    if not data:
+        return None
+    return ((agora or datetime.now(timezone.utc)) - data).total_seconds() / 3600
+
+
+def ultimo_envio_proposta(pid):
+    linha = db_get(
+        "SELECT date FROM proposal_history WHERE proposal_id=? AND event LIKE 'Proposta %enviada para emissão' ORDER BY id DESC LIMIT 1",
+        (pid,)
+    )
+    return linha['date'] if linha else None
+
+
+def calcular_alertas(user):
+    """Lista de prazos estourados ou próximos, conforme o perfil."""
+    agora = datetime.now(timezone.utc)
+    hoje = agora.date()
+    role = user['role']
+    alertas = []
+    nomes = {r['username']: r['name'] for r in db_all("SELECT username, name FROM users")}
+    nome = lambda username: nomes.get(username) or username or '-'
+
+    def add(nivel, tipo, titulo, detalhe, link, dono=None):
+        alertas.append({'nivel': nivel, 'tipo': tipo, 'titulo': titulo, 'detalhe': detalhe, 'link': link, 'responsavel': dono})
+
+    # Renovações vencendo (vendedor: as dele; gestor: todas)
+    if role in ('vendedor', 'gestor'):
+        apolices = db_all("SELECT * FROM policies WHERE end IS NOT NULL AND end != ''")
+        if role == 'vendedor':
+            apolices = [p for p in apolices if str(p.get('seller') or '') == user['username']]
+        for p in apolices:
+            if p.get('status') in STATUS_RENOVACAO_RESOLVIDA:
+                continue
+            fim = parse_data(p.get('end'))
+            if not fim:
+                continue
+            dias = (fim.date() - hoje).days
+            if dias < 0:
+                add('alto', 'renovacao', f"Vigência vencida: {p['client']}",
+                    f"Apólice {p['number']} venceu há {-dias} dia(s) sem renovação registrada.", 'screen:renovacao', p.get('seller'))
+            elif dias <= PRAZO_RENOVACAO_DIAS:
+                nivel = 'alto' if dias <= 7 else 'medio'
+                add(nivel, 'renovacao', f"Renovação em {dias} dia(s): {p['client']}",
+                    f"Apólice {p['number']} ({p.get('insurer') or '-'}) vence em {fim.strftime('%d/%m/%Y')}.", 'screen:renovacao', p.get('seller'))
+
+    # Propostas paradas na emissão
+    if role in ('emissao', 'gestor'):
+        for p in db_all("SELECT * FROM proposals WHERE status='Aguardando emissão'"):
+            horas = horas_desde(ultimo_envio_proposta(p['id']) or p.get('createdAt'), agora)
+            if horas is not None and horas >= PRAZO_EMISSAO_HORAS:
+                add('alto' if horas >= PRAZO_EMISSAO_HORAS * 2 else 'medio', 'emissao',
+                    f"Proposta parada há {int(horas // 24)} dia(s): {p['client']}",
+                    f"{p.get('insurer') or '-'} · {p.get('type') or '-'} · vendedor: {nome(p.get('seller'))}", f"proposta:{p['id']}", p.get('seller'))
+
+    # Propostas devolvidas esperando correção do vendedor
+    if role == 'vendedor':
+        for p in db_all("SELECT * FROM proposals WHERE status='Devolvida' AND seller=?", (user['username'],)):
+            add('medio', 'proposta', f"Corrigir proposta devolvida: {p['client']}",
+                f"Motivo: {p.get('notes') or '-'}", 'screen:seguros', p.get('seller'))
+
+    # Sinistros sem ser assumidos / esperando documentos do vendedor
+    if role in ('sinistro', 'gestor'):
+        for s in db_all("SELECT * FROM sinistros WHERE status='Aguardando agente' AND COALESCE(isFinalizado,0)=0"):
+            horas = horas_desde(s.get('enviadoAt') or s.get('openedAt'), agora)
+            if horas is not None and horas >= PRAZO_SINISTRO_HORAS:
+                add('alto', 'sinistro', f"Sinistro sem agente há {int(horas)}h: {s['client']}",
+                    f"Protocolo {s.get('protocol')} · enviado por {nome(s.get('seller'))}", f"sinistro:{s['id']}", s.get('seller'))
+    if role == 'vendedor':
+        for s in db_all("SELECT * FROM sinistros WHERE status='Aguardando documentos' AND seller=? AND COALESCE(isFinalizado,0)=0", (user['username'],)):
+            add('alto', 'sinistro', f"Agente aguarda documentos: {s['client']}",
+                f"Pendência: {s.get('motivoPendencia') or '-'}", f"sinistro:{s['id']}", s.get('seller'))
+
+    # Indicações novas sem contato
+    if role in ('vendedor', 'gestor'):
+        leads = db_all("SELECT * FROM leads WHERE status='Novo'")
+        if role == 'vendedor':
+            leads = [l for l in leads if l.get('owner') == user['username']]
+        for l in leads:
+            criada = parse_data(l.get('createdAt'))
+            if criada and (hoje - criada.date()).days >= PRAZO_INDICACAO_DIAS:
+                add('medio', 'indicacao', f"Indicação sem contato há {(hoje - criada.date()).days} dias: {l['client']}",
+                    f"Responsável: {nome(l.get('owner'))}", 'screen:indicacoes', l.get('owner'))
+
+    ordem = {'alto': 0, 'medio': 1}
+    alertas.sort(key=lambda a: ordem.get(a['nivel'], 2))
+    return alertas
+
+
+@app.get('/api/alertas')
+@auth_required
+def api_alertas():
+    return jsonify(calcular_alertas(g.user))
+
+
+# ─────────────────────────────────────────────
+# Ficha do cliente e aviso de duplicidade
+# ─────────────────────────────────────────────
+STATUS_PROPOSTA_ABERTA = ('Em elaboração', 'Aguardando emissão', 'Devolvida')
+
+
+def registros_do_cliente(user, cpf_digits):
+    """Apólices, propostas e sinistros de um CPF que o usuário pode ver."""
+    role = user['role']
+    mesmo_cpf = lambda r: only_digits(r.get('cpf')) == cpf_digits
+
+    apolices = [p for p in db_all("SELECT * FROM policies ORDER BY id DESC") if mesmo_cpf(p)]
+    apolices = filter_policies_for_user(user, apolices)
+
+    propostas = []
+    if role in ('vendedor', 'emissao', 'gestor'):
+        propostas = [p for p in db_all("SELECT * FROM proposals ORDER BY id DESC") if mesmo_cpf(p)]
+        if role == 'vendedor':
+            propostas = [p for p in propostas if p.get('seller') == user['username']]
+
+    sinistros = []
+    if role in ('vendedor', 'sinistro', 'gestor'):
+        sinistros = [s for s in db_all("SELECT * FROM sinistros ORDER BY id DESC") if mesmo_cpf(s)]
+        sinistros = filter_sinistros_for_user(user, sinistros)
+
+    return apolices, propostas, sinistros
+
+
+@app.get('/api/clientes/<cpf>/ficha')
+@auth_required
+def api_ficha_cliente(cpf):
+    u = g.user
+    digits = only_digits(cpf)
+    err = cpf_error(digits)
+    if err:
+        return jsonify(message=err), 400
+    apolices, propostas, sinistros = registros_do_cliente(u, digits)
+    if not (apolices or propostas or sinistros):
+        return jsonify(message='Nenhum registro encontrado para este CPF.'), 404
+
+    nome = next((r.get('client') for r in apolices + propostas + sinistros if r.get('client')), '')
+    telefone = next((p.get('phone') for p in apolices if p.get('phone')), '')
+    eventos = []
+    for p in propostas:
+        for h in db_all("SELECT * FROM proposal_history WHERE proposal_id=? ORDER BY id", (p['id'],)):
+            eventos.append({'data': h['date'], 'evento': h['event'], 'ator': h['actor'], 'origem': f"Proposta {p.get('policyNumber')}"})
+    for s in sinistros:
+        for h in db_all("SELECT * FROM sinistro_history WHERE sinistro_id=? ORDER BY id", (s['id'],)):
+            eventos.append({'data': h['date'], 'evento': h['event'], 'ator': h['actor'], 'origem': f"Sinistro {s.get('protocol')}"})
+    eventos.sort(key=lambda e: str(e['data'] or ''), reverse=True)
+
+    nomes = {r['username']: r['name'] for r in db_all("SELECT username, name FROM users")}
+    for registro in apolices + propostas + sinistros:
+        registro['sellerName'] = nomes.get(registro.get('seller'), registro.get('seller'))
+    return jsonify(
+        cpf=formatar_cpf(digits), nome=nome, telefone=telefone,
+        apolices=apolices, propostas=propostas, sinistros=sinistros,
+        historico=eventos[:40],
+        resumo={
+            'apolicesAtivas': sum(1 for p in apolices if p.get('status') == 'Emitida'),
+            'propostasAbertas': sum(1 for p in propostas if p.get('status') in STATUS_PROPOSTA_ABERTA),
+            'sinistrosAtivos': sum(1 for s in sinistros if not s.get('isFinalizado')),
+        }
+    )
+
+
+@app.get('/api/clientes/<cpf>/abertos')
+@auth_required
+def api_cliente_abertos(cpf):
+    """Aviso de duplicidade: o CPF já tem proposta ou sinistro em aberto?"""
+    u = g.user
+    digits = only_digits(cpf)
+    if cpf_error(digits):
+        return jsonify(propostas=[], sinistros=[])
+    _, propostas, sinistros = registros_do_cliente(u, digits)
+    return jsonify(
+        propostas=[{'id': p['id'], 'client': p.get('client'), 'status': p.get('status'), 'insurer': p.get('insurer'), 'type': p.get('type')}
+                   for p in propostas if p.get('status') in STATUS_PROPOSTA_ABERTA],
+        sinistros=[{'id': s['id'], 'client': s.get('client'), 'status': s.get('status'), 'protocol': s.get('protocol')}
+                   for s in sinistros if not s.get('isFinalizado')],
+    )
+
+
+def formatar_cpf(digits):
+    d = only_digits(digits)
+    return f"{d[:3]}.{d[3:6]}.{d[6:9]}-{d[9:]}" if len(d) == 11 else d
+
+
+# ─────────────────────────────────────────────
+# Remover anexo enviado por engano
+# ─────────────────────────────────────────────
+@app.delete('/api/sinistros/<int:sid>/attachments/<int:aid>')
+@auth_required
+def api_remover_anexo(sid, aid):
+    u = g.user
+    if u['role'] not in ('vendedor', 'sinistro', 'gestor'):
+        return jsonify(message='Acesso negado.'), 403
+    sinistro = db_get("SELECT * FROM sinistros WHERE id=?", (sid,))
+    if not sinistro or not sinistro_access_ok(u, sinistro):
+        return jsonify(message='Sinistro não encontrado.'), 404
+    anexo = db_get("SELECT * FROM sinistro_attachments WHERE id=? AND sinistro_id=?", (aid, sid))
+    if not anexo:
+        return jsonify(message='Anexo não encontrado.'), 404
+    if sinistro.get('isFinalizado'):
+        return jsonify(message='Sinistro finalizado: os anexos não podem mais ser removidos.'), 400
+    if u['role'] == 'vendedor' and str(sinistro.get('status') or '') not in VENDEDOR_EDITABLE_STATUS:
+        return jsonify(message='Este sinistro já foi enviado ao agente; não é possível remover anexos.'), 403
+    if u['role'] == 'sinistro' and str(sinistro.get('status') or '') in ('Rascunho', 'Aguardando agente'):
+        return jsonify(message='Assuma o sinistro antes de mexer nos anexos.'), 400
+
+    db_run("DELETE FROM sinistro_attachments WHERE id=?", (aid,))
+    caminho = os.path.join(UPLOADS_DIR, 'sinistros', os.path.basename(anexo['filename'] or ''))
+    try:
+        if anexo.get('filename') and os.path.isfile(caminho):
+            os.remove(caminho)
+    except OSError:
+        pass
+    db_run(
+        "INSERT INTO sinistro_history (sinistro_id,date,event,actor) VALUES (?,?,?,?)",
+        (sid, agora_utc(), f"Documento removido: {anexo.get('originalName')}", u['name'])
+    )
+    return jsonify(success=True)
+
+
+# ─────────────────────────────────────────────
+# Usuários: cadastro pelo gestor e troca de senha
+# ─────────────────────────────────────────────
+PERFIS_VALIDOS = ('vendedor', 'emissao', 'sinistro', 'gestor')
+SENHA_MINIMA = 8
+_RE_USERNAME = re.compile(r'^[a-z0-9._-]{3,30}$')
+
+
+def senha_error(senha):
+    if len(senha) < SENHA_MINIMA:
+        return f'A senha precisa ter pelo menos {SENHA_MINIMA} caracteres.'
+    if senha.isdigit() or senha.isalpha():
+        return 'Use letras e números na senha.'
+    return None
+
+
+def usuario_publico(r):
+    return {'id': r['id'], 'username': r['username'], 'name': r['name'], 'role': r['role'],
+            'active': int(r.get('active') if r.get('active') is not None else 1), 'createdAt': r.get('createdAt')}
+
+
+@app.get('/api/usuarios')
+@roles_required('gestor')
+def api_usuarios():
+    return jsonify([usuario_publico(r) for r in db_all("SELECT * FROM users ORDER BY role, name")])
+
+
+@app.post('/api/usuarios')
+@roles_required('gestor')
+def api_criar_usuario():
+    data = request.json or {}
+    username = str(data.get('username', '')).strip().lower()
+    nome = str(data.get('name', '')).strip()
+    perfil = str(data.get('role', '')).strip()
+    senha = str(data.get('password', ''))
+    if not _RE_USERNAME.match(username):
+        return jsonify(message='Usuário inválido: use de 3 a 30 letras minúsculas, números, ponto, hífen ou sublinhado.'), 400
+    if not nome:
+        return jsonify(message='Informe o nome.'), 400
+    if perfil not in PERFIS_VALIDOS:
+        return jsonify(message='Perfil inválido.'), 400
+    err = senha_error(senha)
+    if err:
+        return jsonify(message=err), 400
+    if db_get("SELECT 1 FROM users WHERE username=?", (username,)):
+        return jsonify(message='Já existe um usuário com esse nome de acesso.'), 400
+    uid = db_run(
+        "INSERT INTO users (username,password,role,name,active,createdAt) VALUES (?,?,?,?,1,?)",
+        (username, hash_password(senha), perfil, nome, agora_utc())
+    )
+    print(f"[INFO] Usuário {username} ({perfil}) criado por {g.user['username']}")
+    return jsonify(usuario_publico(db_get("SELECT * FROM users WHERE id=?", (uid,)))), 201
+
+
+@app.put('/api/usuarios/<int:uid>')
+@roles_required('gestor')
+def api_editar_usuario(uid):
+    u = g.user
+    alvo = db_get("SELECT * FROM users WHERE id=?", (uid,))
+    if not alvo:
+        return jsonify(message='Usuário não encontrado.'), 404
+    data = request.json or {}
+    nome = str(data.get('name', alvo['name'] or '')).strip()
+    perfil = str(data.get('role', alvo['role'] or '')).strip()
+    ativo = 1 if data.get('active', alvo.get('active') if alvo.get('active') is not None else 1) in (1, True, '1', 'true') else 0
+    if not nome:
+        return jsonify(message='Informe o nome.'), 400
+    if perfil not in PERFIS_VALIDOS:
+        return jsonify(message='Perfil inválido.'), 400
+    if alvo['id'] == u['id'] and (perfil != 'gestor' or not ativo):
+        return jsonify(message='Você não pode desativar nem tirar o perfil de gestor da sua própria conta.'), 400
+    if alvo['role'] == 'gestor' and (perfil != 'gestor' or not ativo):
+        outros = db_get("SELECT COUNT(*) AS total FROM users WHERE role='gestor' AND COALESCE(active,1)=1 AND id != ?", (uid,))
+        if not outros or outros['total'] < 1:
+            return jsonify(message='O sistema precisa de pelo menos um gestor ativo.'), 400
+    db_run("UPDATE users SET name=?, role=?, active=? WHERE id=?", (nome, perfil, ativo, uid))
+    if not ativo or perfil != alvo['role']:
+        db_run("DELETE FROM sessions WHERE user_id=?", (uid,))
+    return jsonify(usuario_publico(db_get("SELECT * FROM users WHERE id=?", (uid,))))
+
+
+@app.post('/api/usuarios/<int:uid>/senha')
+@roles_required('gestor')
+def api_redefinir_senha(uid):
+    alvo = db_get("SELECT * FROM users WHERE id=?", (uid,))
+    if not alvo:
+        return jsonify(message='Usuário não encontrado.'), 404
+    senha = str((request.json or {}).get('password', ''))
+    err = senha_error(senha)
+    if err:
+        return jsonify(message=err), 400
+    db_run("UPDATE users SET password=? WHERE id=?", (hash_password(senha), uid))
+    db_run("DELETE FROM sessions WHERE user_id=?", (uid,))
+    print(f"[INFO] Senha de {alvo['username']} redefinida por {g.user['username']}")
+    return jsonify(success=True)
+
+
+@app.post('/api/me/senha')
+@auth_required
+def api_trocar_minha_senha():
+    u = g.user
+    data = request.json or {}
+    atual = str(data.get('current', ''))
+    nova = str(data.get('new', ''))
+    if not verify_password(u['password'], atual):
+        return jsonify(message='A senha atual está incorreta.'), 400
+    err = senha_error(nova)
+    if err:
+        return jsonify(message=err), 400
+    if verify_password(u['password'], nova):
+        return jsonify(message='A nova senha precisa ser diferente da atual.'), 400
+    db_run("UPDATE users SET password=? WHERE id=?", (hash_password(nova), u['id']))
+    token = request.headers.get('x-auth-token')
+    db_run("DELETE FROM sessions WHERE user_id=? AND token != ?", (u['id'], token))
+    return jsonify(success=True)
+
+
+# ─────────────────────────────────────────────
+# Indicadores do gestor
+# ─────────────────────────────────────────────
+def _media(valores):
+    valores = [v for v in valores if v is not None and v >= 0]
+    return round(sum(valores) / len(valores), 1) if valores else None
+
+
+@app.get('/api/gestor/indicadores')
+@roles_required('gestor')
+def api_indicadores_gestor():
+    propostas = db_all("SELECT * FROM proposals")
+    historico = db_all("SELECT * FROM proposal_history ORDER BY id")
+    por_proposta = {}
+    for h in historico:
+        por_proposta.setdefault(h['proposal_id'], []).append(h)
+
+    horas_emissao, enviadas, devolvidas, motivos = [], 0, 0, {}
+    for p in propostas:
+        eventos = por_proposta.get(p['id'], [])
+        envio = next((e for e in eventos if 'enviada para emissão' in str(e['event'])), None)
+        if envio:
+            enviadas += 1
+        devolucoes = [e for e in eventos if str(e['event']).startswith('Proposta devolvida')]
+        if devolucoes:
+            devolvidas += 1
+            for e in devolucoes:
+                motivo = str(e['event']).split('—', 1)[-1].strip().split(':', 1)[0].strip() or 'Outros'
+                motivos[motivo] = motivos.get(motivo, 0) + 1
+        emitida = next((e for e in eventos if 'status Emitida' in str(e['event'])), None)
+        if envio and emitida:
+            ini, fim = parse_data(envio['date']), parse_data(emitida['date'])
+            if ini and fim:
+                horas_emissao.append((fim - ini).total_seconds() / 3600)
+
+    sinistros = db_all("SELECT * FROM sinistros")
+    horas_assumir, horas_comunicar = [], []
+    for s in sinistros:
+        env, ass, com = parse_data(s.get('enviadoAt')), parse_data(s.get('assumidoAt')), parse_data(s.get('comunicadoAt'))
+        if env and ass:
+            horas_assumir.append((ass - env).total_seconds() / 3600)
+        if ass and com:
+            horas_comunicar.append((com - ass).total_seconds() / 3600)
+
+    leads = db_all("SELECT * FROM leads")
+    fechadas = sum(1 for l in leads if l.get('status') == 'Fechado')
+    nao_fechadas = sum(1 for l in leads if l.get('status') == 'Não fechado')
+    decididas = fechadas + nao_fechadas
+
+    vendedores = db_all("SELECT username, name FROM users WHERE role='vendedor' ORDER BY name")
+    por_vendedor = []
+    for v in vendedores:
+        meus_leads = [l for l in leads if l.get('owner') == v['username']]
+        por_vendedor.append({
+            'nome': v['name'], 'username': v['username'],
+            'propostasEmitidas': sum(1 for p in propostas if p.get('seller') == v['username'] and p.get('status') == 'Emitida'),
+            'propostasDevolvidas': sum(1 for p in propostas if p.get('seller') == v['username'] and p.get('status') == 'Devolvida'),
+            'indicacoesFechadas': sum(1 for l in meus_leads if l.get('status') == 'Fechado'),
+            'indicacoesAbertas': sum(1 for l in meus_leads if l.get('status') not in ('Fechado', 'Não fechado')),
+        })
+
+    return jsonify(
+        emissao={
+            'tempoMedioHoras': _media(horas_emissao),
+            'enviadas': enviadas,
+            'devolvidas': devolvidas,
+            'taxaDevolucao': round(100 * devolvidas / enviadas, 1) if enviadas else None,
+            'motivos': sorted(({'motivo': k, 'total': v} for k, v in motivos.items()), key=lambda m: -m['total']),
+        },
+        sinistros={
+            'tempoMedioParaAssumirHoras': _media(horas_assumir),
+            'tempoMedioParaComunicarHoras': _media(horas_comunicar),
+        },
+        indicacoes={
+            'total': len(leads), 'fechadas': fechadas, 'naoFechadas': nao_fechadas,
+            'taxaConversao': round(100 * fechadas / decididas, 1) if decididas else None,
+        },
+        porVendedor=por_vendedor,
+    )
 
 
 # ─────────────────────────────────────────────

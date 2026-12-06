@@ -60,6 +60,12 @@ O SeguraTech centraliza esse fluxo em uma única plataforma: **apólices, propos
 - **Dashboard:** visão por perfil, com apólices ativas, renovações pendentes, propostas em aberto e sinistros por status e mês.
 - **Segu, assistente interno:** chat em um botão no canto da tela, que responde dúvidas do corretor usando IA (OpenRouter).
 - **Controle de acesso:** perfis (gestor, vendedor, emissão, sinistro) com permissões validadas no backend.
+- **Notificações:** sininho no topo avisa cada perfil do que mudou no trabalho dele (proposta devolvida ou emitida, sinistro novo, pendência, indicação ou renovação recebida). A tela consulta a cada 30 segundos.
+- **Alertas de prazo:** o painel "Atenção agora" mostra renovações vencendo em até 30 dias (ou já vencidas), propostas paradas há mais de 48 h na emissão, sinistros sem agente há mais de 24 h e indicações novas sem contato há 3 dias.
+- **Ficha do cliente:** por CPF, reúne apólices, propostas, sinistros e o histórico do cliente, respeitando o que cada perfil pode ver.
+- **Aviso de duplicidade:** ao digitar o CPF numa proposta ou sinistro novo, o sistema avisa se o cliente já tem proposta ou sinistro em aberto.
+- **Usuários:** o gestor cadastra a equipe, muda o perfil, redefine senhas e desativa quem saiu; cada pessoa troca a própria senha.
+- **Indicadores do gestor:** tempo médio na emissão, taxa e motivos de devolução, tempo para assumir e comunicar sinistros, conversão de indicações e números por vendedor.
 
 ## Fluxo de propostas
 
@@ -207,6 +213,7 @@ seguratech/
 ├── scripts/
 │   ├── test_permissoes.py     # Testes da API com o servidor rodando
 │   ├── test_unidades.py       # Testes de CPF e da máscara de dados do Segu
+│   ├── test_funcionalidades.py # Notificações, alertas, ficha, usuários e indicadores
 │   └── limpar_dados.py        # Limpa dados de teste (com backup)
 └── uploads/                   # Arquivos enviados (fora do Git)
     ├── propostas/
@@ -291,8 +298,9 @@ O script mostra o que será apagado, pede que você digite `LIMPAR`, salva um ba
 # Sem servidor: CPF e máscara de dados pessoais do Segu
 python scripts/test_unidades.py
 
-# Com o servidor rodando em http://localhost:3000
-python scripts/test_permissoes.py
+# Com o servidor rodando em http://localhost:3000 (e SEED_DEMO_DATA=1)
+python scripts/test_funcionalidades.py   # notificações, alertas, ficha, usuários, indicadores
+python scripts/test_permissoes.py        # permissões e segurança (rode por último)
 ```
 
 O último teste do `test_permissoes.py` confere que, durante o bloqueio, nem a senha correta entra. Por isso o usuário `sinistro` fica bloqueado por 5 minutos depois da execução; reinicie o servidor para liberar antes.
@@ -329,6 +337,17 @@ O último teste do `test_permissoes.py` confere que, durante o bloqueio, nem a s
 | `PUT` | `/api/sinistros/<id>/status` | Atualização de status |
 | `PUT` | `/api/sinistros/<id>/finalize` | Finalização |
 | `POST` | `/api/chat` | Pergunta ao assistente Segu |
+| `GET` | `/api/notificacoes` | Notificações do usuário e total de não lidas |
+| `POST` | `/api/notificacoes/<id>/lida` · `/api/notificacoes/lidas` | Marca uma ou todas como lidas |
+| `GET` | `/api/alertas` | Prazos estourados ou próximos, conforme o perfil |
+| `GET` | `/api/clientes/<cpf>/ficha` | Ficha do cliente |
+| `GET` | `/api/clientes/<cpf>/abertos` | Propostas e sinistros em aberto (aviso de duplicidade) |
+| `DELETE` | `/api/sinistros/<id>/attachments/<aid>` | Remove anexo enviado por engano |
+| `GET/POST` | `/api/usuarios` | Lista e cadastra usuários (gestor) |
+| `PUT` | `/api/usuarios/<id>` | Altera nome, perfil ou situação (gestor) |
+| `POST` | `/api/usuarios/<id>/senha` | Redefine a senha de um usuário (gestor) |
+| `POST` | `/api/me/senha` | Troca a própria senha |
+| `GET` | `/api/gestor/indicadores` | Indicadores de desempenho (gestor) |
 
 Roteiro completo de testes em `API_TESTS.sh`.
 
@@ -340,11 +359,9 @@ Proteção de dados no assistente Segu: antes de a pergunta ir para a IA, o serv
 
 Pontos mapeados para evoluir:
 
-- Permitir ao vendedor remover um anexo enviado por engano.
 - Ajustar o contador do menu "Sinistros" para contar só os que aguardam comunicação.
-- Aviso de prazo para sinistro parado sem ser assumido.
+- Enviar as notificações também por e-mail ou WhatsApp.
 - Migrar de SQLite para um banco cliente-servidor (PostgreSQL ou MySQL).
-- Ampliar o dashboard com mais indicadores gerenciais.
 - Trocar as senhas de teste e rever a configuração antes de qualquer uso em produção.
 
 ## Licença
