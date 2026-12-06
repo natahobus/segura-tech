@@ -118,7 +118,7 @@ async function apiFetch(path, options = {}) {
         accessDenied.status = 403;
         throw accessDenied;
       }
-      throw new Error(body.message || `Erro ${response.status}`);
+      throw new Error(body.message || body.erro || `Erro ${response.status}`);
     }
 
     return body;
@@ -137,7 +137,7 @@ async function apiFetchBlob(path) {
   });
   if (!response.ok) {
     const body = await response.json().catch(() => ({}));
-    throw new Error(body.message || `Erro ${response.status}`);
+    throw new Error(body.message || body.erro || `Erro ${response.status}`);
   }
   return response;
 }
