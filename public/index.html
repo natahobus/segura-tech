@@ -31,6 +31,17 @@
     </nav>
 
     <div class="topbar-right">
+      <div class="busca-wrap">
+        <button class="btn secondary notif-btn" type="button" id="buscaBtn" onclick="toggleBuscaGlobal(event)" aria-label="Buscar (Ctrl+K)" aria-expanded="false" title="Buscar cliente, CPF, placa ou apólice (Ctrl+K)">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+        </button>
+        <div class="notif-panel busca-panel" id="buscaPanel" hidden>
+          <div class="busca-campo">
+            <input id="buscaGlobalInput" type="search" autocomplete="off" placeholder="Nome, CPF, placa, nº da apólice ou protocolo" aria-label="Busca global" oninput="buscaGlobalDigitando()" onkeydown="buscaGlobalTecla(event)">
+          </div>
+          <div class="notif-panel-body" id="buscaResultados"><p class="empty-hint">Digite pelo menos 2 letras ou números.</p></div>
+        </div>
+      </div>
       <div class="notif-wrap">
         <button class="btn secondary notif-btn" type="button" id="notifBtn" onclick="toggleNotificacoes(event)" aria-label="Notificações" aria-expanded="false" title="Notificações">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
@@ -257,6 +268,10 @@
               <div class="field"><label>CPF *</label><input id="renewSaleCpf" placeholder="000.000.000-00"></div>
             </div>
             <div class="grid2">
+              <div class="field"><label>Telefone (WhatsApp)</label><input id="renewSalePhone" placeholder="(53) 99999-0000"></div>
+              <div></div>
+            </div>
+            <div class="grid2">
               <div class="field"><label>Seguradora *</label><select id="renewSaleInsurer"><option>Porto Seguro</option><option>Bradesco Seguros</option><option>Allianz</option><option>SulAmérica</option><option>HDI Seguros</option></select></div>
               <div class="field"><label>Tipo de seguro *</label><select id="renewSaleType"><option>Automóvel</option><option>Residencial</option><option>Vida</option><option>Empresarial</option></select></div>
             </div>
@@ -318,6 +333,10 @@
             <div class="grid2">
               <div class="field"><label>Cliente *</label><input id="nsClient" placeholder="Nome do cliente"></div>
               <div class="field"><label>CPF *</label><input id="nsCpf" placeholder="000.000.000-00"></div>
+            </div>
+            <div class="grid2">
+              <div class="field"><label>Telefone (WhatsApp)</label><input id="nsPhone" placeholder="(53) 99999-0000"></div>
+              <div></div>
             </div>
             <div class="grid2">
               <div class="field"><label>Seguradora *</label><select id="nsInsurer"><option value="">Selecione</option><option>Porto Seguro</option><option>Bradesco Seguros</option><option>Allianz</option><option>SulAmérica</option><option>HDI Seguros</option></select></div>
@@ -883,7 +902,10 @@
       </div>
       <div class="modal-body">
         <div class="field"><label>Cliente *</label><input id="saleClient" placeholder="Nome do cliente"></div>
-        <div class="field"><label>CPF *</label><input id="saleCpf" placeholder="000.000.000-00"></div>
+        <div class="grid2">
+          <div class="field"><label>CPF *</label><input id="saleCpf" placeholder="000.000.000-00"></div>
+          <div class="field"><label>Telefone (WhatsApp)</label><input id="salePhone" placeholder="(53) 99999-0000"></div>
+        </div>
         <div class="grid2">
           <div class="field"><label>Seguradora *</label><select id="saleInsurer"><option value="">Selecione</option><option>Porto Seguro</option><option>Bradesco Seguros</option><option>Allianz</option><option>SulAmérica</option><option>HDI Seguros</option></select></div>
           <div class="field"><label>Tipo de seguro *</label><select id="saleType"><option>Automóvel</option><option>Residencial</option><option>Vida</option><option>Empresarial</option></select></div>
@@ -1045,6 +1067,17 @@
           <button onclick="seguEnviar()" id="seguEnviarBtn">Enviar</button>
         </div>
       </div>
+    </div>
+  </div>
+
+  <div id="parcelasModal" class="modal" style="display:none;">
+    <div class="modal-overlay" onclick="closeParcelasModal()"></div>
+    <div class="modal-content" style="max-width:720px;">
+      <div class="modal-header">
+        <h2 class="modal-title" id="parcelasTitulo">Parcelas</h2>
+        <button class="modal-close" onclick="closeParcelasModal()" aria-label="Fechar">×</button>
+      </div>
+      <div class="modal-body" id="parcelasCorpo"><p class="empty-hint">Carregando…</p></div>
     </div>
   </div>
 

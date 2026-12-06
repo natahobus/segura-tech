@@ -537,7 +537,7 @@ async function loadLeads() {
       return `
       <tr>
         <td>${escapeHtml(lead.client || '')}</td>
-        <td>${escapeHtml(lead.phone || '-')}</td>
+        <td><div class="tel-com-wa">${escapeHtml(lead.phone || '-')}${botaoWhatsApp(lead.phone, mensagemIndicacao(lead), 'icone')}</div></td>
         <td style="max-width:180px;white-space:normal;font-size:13px;">${escapeHtml(lead.notes || '-')}</td>
         <td>${escapeHtml(lead.source || '')}</td>
         <td><span class="badge ${getLeadBadgeClass(lead.status)}">${escapeHtml(lead.status || '')}</span></td>
@@ -683,6 +683,8 @@ async function openProposalFromLeadModal(leadId) {
   convertingLeadId = leadId;
   document.getElementById('saleClient').value = lead.client || '';
   document.getElementById('saleCpf').value = '';
+  const salePhone = document.getElementById('salePhone');
+  if (salePhone) salePhone.value = lead.phone || '';
   document.getElementById('saleInsurer').value = '';
   document.getElementById('saleType').value = 'Automóvel';
   document.getElementById('saleNotes').value = `Origem: ${lead.source || 'Indicação'}\n${lead.notes || ''}`;
@@ -702,6 +704,8 @@ async function openRenewalProposalModal(policyId) {
     const policy = await apiFetch(`/apolices/${policyId}`);
     document.getElementById('renewSaleClient').value = policy.client || '';
     document.getElementById('renewSaleCpf').value = policy.cpf || '';
+    const renewPhone = document.getElementById('renewSalePhone');
+    if (renewPhone) renewPhone.value = policy.phone || '';
     document.getElementById('renewSaleInsurer').value = policy.insurer || '';
     document.getElementById('renewSaleType').value = policy.type || 'Automóvel';
     document.getElementById('renewSaleNotes').value = `Renovação da apólice ${policy.number || ''}`;
@@ -745,7 +749,7 @@ async function sendRenewalToVendor(policyId, phone, endDate) {
 }
 
 function clearRenewalProposalCard() {
-  ['renewSaleClient', 'renewSaleCpf', 'renewSaleInsurer', 'renewSaleType', 'renewSaleFirstDue', 'renewSaleStart', 'renewSaleEnd', 'renewSaleNotes'].forEach(id => {
+  ['renewSaleClient', 'renewSaleCpf', 'renewSalePhone', 'renewSaleInsurer', 'renewSaleType', 'renewSaleFirstDue', 'renewSaleStart', 'renewSaleEnd', 'renewSaleNotes'].forEach(id => {
     const el = document.getElementById(id);
     if (el) el.value = '';
   });
@@ -771,6 +775,7 @@ async function createRenewalProposal(event) {
   const start = document.getElementById('renewSaleStart')?.value || '';
   const end = document.getElementById('renewSaleEnd')?.value || '';
   const pdfFile = document.getElementById('renewSalePdf')?.files?.[0];
+  const phone = document.getElementById('renewSalePhone')?.value.trim() || '';
 
   if (!client || !cpf || !insurer || !type) {
     showErrorNotification('Preencha cliente, CPF, seguradora e tipo.');
@@ -788,6 +793,7 @@ async function createRenewalProposal(event) {
     formData.append('insurer', insurer);
     formData.append('type', type);
     formData.append('notes', notes);
+    if (phone) formData.append('phone', phone);
     if (firstDue) formData.append('firstDueDate', firstDue);
     if (start) formData.append('start', start);
     if (end) formData.append('end', end);
@@ -1196,6 +1202,14 @@ async function selectProposal(proposalId) {
           <p style="font-size:13px;color:var(--text-muted);margin-bottom:12px;">Emita no portal da seguradora, baixe o PDF da apólice e anexe abaixo.</p>
           <div class="field"><label>Número da apólice *</label><input id="emitPolicyNumber" placeholder="Ex: 0009821-4"></div>
           <div class="field"><label>PDF da apólice *</label><input type="file" id="emitPolicyPdf" accept=".pdf,application/pdf"></div>
+          <div class="emit-parcelas">
+            <div class="info-label" style="margin-bottom:8px;">Parcelamento (opcional): gera os avisos de vencimento</div>
+            <div class="grid3">
+              <div class="field"><label for="emitPremio">Prêmio total (R$)</label><input id="emitPremio" inputmode="decimal" placeholder="Ex: 2.400,00"></div>
+              <div class="field"><label for="emitParcelas">Nº de parcelas</label><select id="emitParcelas"><option value="">Sem parcelas</option>${Array.from({ length: 12 }, (_, i) => `<option value="${i + 1}">${i + 1}x</option>`).join('')}</select></div>
+              <div class="field"><label for="emitPrimeiroVenc">1º vencimento</label><input type="date" id="emitPrimeiroVenc" value="${escapeAttribute(proposal.firstDueDate || '')}"></div>
+            </div>
+          </div>
           <div class="form-footer" style="gap:10px;display:flex;flex-wrap:wrap;">
             <button class="btn primary" onclick="emitProposal(${proposal.id})">Anexar apólice e concluir</button>
             <button class="btn secondary" onclick="openRejectProposalModal(${proposal.id})">Devolver ao vendedor</button>
@@ -1442,6 +1456,8 @@ function renderPolicyTable(policies) {
         ${canAttach && !p.pdfFilename ? `<label class="btn secondary" style="padding:6px 12px;font-size:12px;cursor:pointer;">Anexar PDF<input type="file" accept=".pdf,application/pdf" style="display:none;" onchange="attachPolicyPdfInline(${p.id}, this)"></label>` : ''}
         ${!p.pdfFilename && !canAttach ? '<span style="color:var(--text-muted);font-size:13px;">Sem PDF</span>' : ''}
         ${onlyDigits(p.cpf).length === 11 ? `<button class="btn secondary" style="padding:6px 12px;font-size:12px;" onclick="abrirFichaCliente('${onlyDigits(p.cpf)}')">Ficha</button>` : ''}
+        <button class="btn secondary" style="padding:6px 12px;font-size:12px;" onclick="openParcelasModal(${Number(p.id)})">${rotuloParcelas(p.parcelas)}</button>
+        ${botaoWhatsApp(p.phone, mensagemApolice(p), 'icone')}
       </td>
     </tr>
   `).join('') : '<tr><td colspan="7" style="text-align:center;color:var(--text-muted);padding:32px;">Nenhuma apólice encontrada. Use a busca acima.</td></tr>';
@@ -1529,6 +1545,7 @@ async function createProposal(event, sendToEmissao = true) {
   const start = document.getElementById('saleStart')?.value || '';
   const end = document.getElementById('saleEnd')?.value || '';
   const pdfFile = document.getElementById('salePdf')?.files[0];
+  const phone = document.getElementById('salePhone')?.value.trim() || '';
 
   if (!client || !cpf || !insurer || !type) {
     showErrorNotification('Preencha cliente, CPF, seguradora e tipo.');
@@ -1544,6 +1561,7 @@ async function createProposal(event, sendToEmissao = true) {
     formData.append('insurer', insurer);
     formData.append('type', type);
     formData.append('notes', notes);
+    if (phone) formData.append('phone', phone);
     if (firstDue) formData.append('firstDueDate', firstDue);
     if (start) formData.append('start', start);
     if (end) formData.append('end', end);
@@ -1574,6 +1592,7 @@ async function createProposal(event, sendToEmissao = true) {
     document.getElementById('saleStart').value = '';
     document.getElementById('saleEnd').value = '';
     document.getElementById('salePdf').value = '';
+    if (document.getElementById('salePhone')) document.getElementById('salePhone').value = '';
 
     showSuccessNotification(sendToEmissao ? 'Proposta criada e enviada para emissão.' : 'Proposta criada em elaboração.');
     closeCreateProposalModal();
@@ -1612,7 +1631,7 @@ async function createNovoSeguro(event, sendToEmissao) {
     formData.append('insurer', insurer);
     formData.append('type', type);
     formData.append('notes', val('nsNotes'));
-    ['nsFirstDue:firstDueDate', 'nsStart:start', 'nsEnd:end'].forEach(pair => {
+    ['nsFirstDue:firstDueDate', 'nsStart:start', 'nsEnd:end', 'nsPhone:phone'].forEach(pair => {
       const [id, field] = pair.split(':');
       const v = val(id);
       if (v) formData.append(field, v);
@@ -1625,7 +1644,7 @@ async function createNovoSeguro(event, sendToEmissao) {
       await apiFetch(`/propostas/${prop.id}/send`, { method: 'POST', body: JSON.stringify({}) });
     }
 
-    ['nsClient', 'nsCpf', 'nsNotes', 'nsFirstDue', 'nsStart', 'nsEnd', 'nsPdf'].forEach(id => {
+    ['nsClient', 'nsCpf', 'nsPhone', 'nsNotes', 'nsFirstDue', 'nsStart', 'nsEnd', 'nsPdf'].forEach(id => {
       const el = document.getElementById(id);
       if (el) el.value = '';
     });
@@ -1654,9 +1673,16 @@ async function sendProposal(proposalId) {
 async function emitProposal(proposalId) {
   const policyNumber = document.getElementById('emitPolicyNumber')?.value.trim() || '';
   const pdfFile = document.getElementById('emitPolicyPdf')?.files[0];
+  const premio = document.getElementById('emitPremio')?.value.trim() || '';
+  const parcelas = document.getElementById('emitParcelas')?.value || '';
+  const primeiroVenc = document.getElementById('emitPrimeiroVenc')?.value || '';
 
   if (!policyNumber || !pdfFile) {
     showErrorNotification('Informe o número da apólice e anexe o PDF.');
+    return;
+  }
+  if ((premio || parcelas) && !(premio && parcelas && primeiroVenc)) {
+    showErrorNotification('Para registrar as parcelas, preencha prêmio, nº de parcelas e 1º vencimento (ou deixe os três em branco).');
     return;
   }
 
@@ -1664,6 +1690,11 @@ async function emitProposal(proposalId) {
     const formData = new FormData();
     formData.append('policyNumber', policyNumber);
     formData.append('pdf', pdfFile);
+    if (premio && parcelas) {
+      formData.append('premio', premio);
+      formData.append('parcelas', parcelas);
+      formData.append('primeiroVencimento', primeiroVenc);
+    }
 
     await apiFetch(`/propostas/${proposalId}/emit`, { method: 'POST', body: formData });
     showSuccessNotification('Apólice anexada. Proposta concluída como Emitida.');
@@ -3002,6 +3033,11 @@ function abrirLink(link) {
     }
     return;
   }
+  if (tipo === 'parcelas') {
+    irPara('apolice');
+    openParcelasModal(Number(valor));
+    return;
+  }
   if (tipo === 'cliente') {
     irPara('clientes');
     const campo = document.getElementById('fichaCpf');
@@ -3141,7 +3177,11 @@ function renderFicha(f) {
   const apolice = p => `
     <div class="ficha-linha">
       <div class="ficha-linha-topo"><strong>${escapeHtml(p.number || '-')}</strong><span class="badge ${getBadgeClass(p.status)}">${escapeHtml(p.status || '-')}</span></div>
-      <div class="ficha-sub">${escapeHtml(p.insurer || '-')} · ${escapeHtml(p.type || '-')} · vigência até ${escapeHtml(p.end || '-')}</div>
+      <div class="ficha-sub">${escapeHtml(p.insurer || '-')} · ${escapeHtml(p.type || '-')} · vigência ${escapeHtml(formatarDataBr(p.start))} a ${escapeHtml(formatarDataBr(p.end))}</div>
+      ${p.parcelas ? `<div class="ficha-sub ficha-parcelas ${p.parcelas.atrasadas ? 'atrasada' : ''}">
+        Parcelas: ${Number(p.parcelas.pagas)}/${Number(p.parcelas.total)} pagas${p.parcelas.atrasadas ? ` · ${Number(p.parcelas.atrasadas)} atrasada(s)` : ''}${p.parcelas.proxima ? ` · próxima ${escapeHtml(formatarDataBr(p.parcelas.proxima.vencimento))} (${formatarReais(p.parcelas.proxima.valor)})` : ''}
+        · <button type="button" class="link-btn" onclick="openParcelasModal(${Number(p.id)})">ver parcelas</button>
+      </div>` : ''}
     </div>`;
   const proposta = p => `
     <div class="ficha-linha">
@@ -3165,6 +3205,7 @@ function renderFicha(f) {
         <div class="ficha-topo">
           <span class="ficha-nome">${escapeHtml(f.nome || 'Cliente')}</span>
           <span class="ficha-meta">CPF ${escapeHtml(f.cpf || '')}${f.telefone ? ` · ${escapeHtml(f.telefone)}` : ''}</span>
+          ${botaoWhatsApp(f.telefone, saudacaoWhatsApp(f.nome))}
         </div>
         <div class="indicadores-grid" style="margin-top:16px;">
           <div class="indicador"><div class="indicador-label">Apólices ativas</div><div class="indicador-valor">${Number(r.apolicesAtivas) || 0}</div></div>
@@ -3419,3 +3460,334 @@ async function loadIndicadoresGestor() {
       </table>
     </div>`;
 }
+
+// ─────────────────────────────────────────────
+// Formatação comum
+// ─────────────────────────────────────────────
+function formatarReais(valor) {
+  return Number(valor || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+}
+
+function formatarDataBr(iso) {
+  const m = String(iso || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
+  return m ? `${m[3]}/${m[2]}/${m[1]}` : (iso || '-');
+}
+
+function primeiroNome(nome) {
+  return String(nome || '').trim().split(/\s+/)[0] || '';
+}
+
+// ─────────────────────────────────────────────
+// WhatsApp: botão que abre a conversa com mensagem pronta
+// ─────────────────────────────────────────────
+function linkWhatsApp(telefone, mensagem) {
+  let d = onlyDigits(telefone).replace(/^0+/, '');
+  if (d.length === 10 || d.length === 11) d = `55${d}`;
+  if (!((d.length === 12 || d.length === 13) && d.startsWith('55'))) return '';
+  return `https://wa.me/${d}?text=${encodeURIComponent(mensagem || '')}`;
+}
+
+const ICONE_WHATSAPP = '<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12.04 2a9.9 9.9 0 0 0-8.5 15l-1.4 5 5.2-1.4A9.9 9.9 0 1 0 12.04 2Zm0 18.1a8.2 8.2 0 0 1-4.2-1.2l-.3-.2-3.1.8.8-3-.2-.3a8.2 8.2 0 1 1 7 3.9Zm4.5-6.1c-.2-.1-1.5-.7-1.7-.8-.2-.1-.4-.1-.6.1l-.8 1c-.1.2-.3.2-.5.1a6.7 6.7 0 0 1-3.3-2.9c-.3-.4.2-.4.7-1.3.1-.2 0-.3 0-.4l-.8-1.8c-.2-.5-.4-.4-.6-.4h-.5a1 1 0 0 0-.7.3 3 3 0 0 0-.9 2.2 5.2 5.2 0 0 0 1.1 2.7 11.8 11.8 0 0 0 4.5 4c1.7.7 2.3.8 3.2.6.5-.1 1.5-.6 1.7-1.2.2-.6.2-1.1.2-1.2-.1-.1-.3-.2-.5-.3Z"/></svg>';
+
+function botaoWhatsApp(telefone, mensagem, estilo = '') {
+  const link = linkWhatsApp(telefone, mensagem);
+  if (!link) return '';
+  const texto = estilo === 'icone' ? '' : '<span>WhatsApp</span>';
+  return `<a class="btn-whatsapp ${estilo}" href="${escapeAttribute(link)}" target="_blank" rel="noopener noreferrer" title="Abrir conversa no WhatsApp com mensagem pronta" aria-label="Abrir WhatsApp">${ICONE_WHATSAPP}${texto}</a>`;
+}
+
+function saudacaoWhatsApp(nomeCliente) {
+  const nome = primeiroNome(nomeCliente);
+  return `Olá${nome ? ` ${nome}` : ''}, tudo bem? Aqui é ${currentUser || 'a equipe'}, da corretora de seguros.`;
+}
+
+function mensagemIndicacao(lead) {
+  return `${saudacaoWhatsApp(lead.client)} Recebi seu contato sobre seguro e gostaria de te ajudar com uma cotação. Qual o melhor horário para conversarmos?`;
+}
+
+function mensagemApolice(p) {
+  if (p.status === 'Emitida') {
+    return `${saudacaoWhatsApp(p.client)} Sua apólice ${p.number || ''} da ${p.insurer || 'seguradora'} foi emitida! Qualquer dúvida, estou à disposição.`;
+  }
+  return `${saudacaoWhatsApp(p.client)} Estou entrando em contato sobre o seu seguro ${p.insurer ? `da ${p.insurer}` : ''}.`.replace(/\s+\./g, '.');
+}
+
+function mensagemParcela(apolice, parcela) {
+  const base = `${saudacaoWhatsApp(apolice.client)} `;
+  const qual = `a parcela ${parcela.numero}/${parcela.total} do seu seguro ${apolice.insurer || ''}`.trim();
+  const dados = `no valor de ${formatarReais(parcela.valor)}, com vencimento em ${formatarDataBr(parcela.vencimento)}`;
+  if (parcela.situacao === 'atrasada') {
+    return `${base}Consta em aberto ${qual}, ${dados}. Se já pagou, pode desconsiderar. Posso te ajudar com a 2ª via?`;
+  }
+  return `${base}Passando para lembrar que ${qual}, ${dados}, está chegando. Qualquer dúvida, é só me chamar!`;
+}
+
+// ─────────────────────────────────────────────
+// Parcelas da apólice
+// ─────────────────────────────────────────────
+let parcelasApoliceId = null;
+
+function rotuloParcelas(resumo) {
+  if (!resumo || !resumo.total) return 'Parcelas';
+  const alerta = resumo.atrasadas ? ' ⚠️' : '';
+  return `Parcelas ${Number(resumo.pagas)}/${Number(resumo.total)}${alerta}`;
+}
+
+const ROTULO_SITUACAO = {
+  paga: ['Paga', 'green'],
+  atrasada: ['Atrasada', 'red'],
+  vencendo: ['Vence em breve', 'amber'],
+  em_dia: ['Em aberto', 'blue'],
+};
+
+async function openParcelasModal(apoliceId) {
+  parcelasApoliceId = apoliceId;
+  const modal = document.getElementById('parcelasModal');
+  const corpo = document.getElementById('parcelasCorpo');
+  if (!modal || !corpo) return;
+  corpo.innerHTML = '<p class="empty-hint">Carregando…</p>';
+  modal.style.display = 'flex';
+  try {
+    renderParcelas(await apiFetch(`/apolices/${apoliceId}/parcelas`));
+  } catch (error) {
+    corpo.innerHTML = `<p class="empty-hint">${escapeHtml(error.message || 'Não foi possível carregar as parcelas.')}</p>`;
+  }
+}
+
+function closeParcelasModal() {
+  const modal = document.getElementById('parcelasModal');
+  if (modal) modal.style.display = 'none';
+  parcelasApoliceId = null;
+}
+
+function formularioParcelamento(apolice, refazer) {
+  const hoje = new Date().toISOString().slice(0, 10);
+  return `
+    <form class="parcelas-form" onsubmit="salvarParcelamento(event)">
+      <div class="info-label" style="margin-bottom:8px;">${refazer ? 'Refazer parcelamento (nenhuma parcela foi paga ainda)' : 'Registrar parcelamento'}</div>
+      <div class="grid3">
+        <div class="field"><label for="parcPremio">Prêmio total (R$)</label><input id="parcPremio" inputmode="decimal" placeholder="Ex: 2.400,00" value="${Number(apolice.premium) > 0 ? escapeAttribute(String(apolice.premium).replace('.', ',')) : ''}" required></div>
+        <div class="field"><label for="parcQtd">Nº de parcelas</label><select id="parcQtd" required>${Array.from({ length: 12 }, (_, i) => `<option value="${i + 1}" ${i === 9 ? 'selected' : ''}>${i + 1}x</option>`).join('')}</select></div>
+        <div class="field"><label for="parcPrimeiro">1º vencimento</label><input type="date" id="parcPrimeiro" value="${hoje}" required></div>
+      </div>
+      <div class="form-footer"><button class="btn primary" type="submit">${refazer ? 'Refazer parcelas' : 'Gerar parcelas'}</button></div>
+    </form>`;
+}
+
+function renderParcelas(dados) {
+  const corpo = document.getElementById('parcelasCorpo');
+  const titulo = document.getElementById('parcelasTitulo');
+  if (!corpo) return;
+  const a = dados.apolice || {};
+  const r = dados.resumo || {};
+  const parcelas = dados.parcelas || [];
+  if (titulo) titulo.textContent = `Parcelas · ${a.number || ''}`;
+
+  const cabecalho = `
+    <div class="parcelas-topo">
+      <div>
+        <strong>${escapeHtml(a.client || '')}</strong>
+        <div class="ficha-sub">${escapeHtml(a.insurer || '-')} · ${escapeHtml(a.type || '-')}${a.phone ? ` · ${escapeHtml(a.phone)}` : ''}</div>
+      </div>
+      ${parcelas.length ? `<div class="parcelas-resumo">
+        <span><b>${Number(r.pagas)}/${Number(r.total)}</b> pagas</span>
+        <span>Pago: <b>${formatarReais(r.valorPago)}</b></span>
+        <span>Em aberto: <b>${formatarReais(r.valorPendente)}</b></span>
+        ${r.atrasadas ? `<span class="badge red">${Number(r.atrasadas)} atrasada(s)</span>` : ''}
+      </div>` : ''}
+    </div>`;
+
+  if (!parcelas.length) {
+    corpo.innerHTML = cabecalho + '<p class="empty-hint">Esta apólice ainda não tem parcelas registradas.</p>' + formularioParcelamento(a, false);
+    return;
+  }
+
+  const linhas = parcelas.map(p => {
+    const [rotulo, cor] = ROTULO_SITUACAO[p.situacao] || ROTULO_SITUACAO.em_dia;
+    const acoes = p.status === 'Paga'
+      ? `<button class="btn secondary btn-mini" onclick="marcarParcela(${Number(p.id)}, false)" title="Desfazer pagamento">Desfazer</button>`
+      : `<button class="btn primary btn-mini" onclick="marcarParcela(${Number(p.id)}, true)">Marcar paga</button>
+         ${botaoWhatsApp(a.phone, mensagemParcela(a, p), 'icone')}`;
+    return `
+      <tr class="${p.situacao === 'atrasada' ? 'linha-atrasada' : ''}">
+        <td>${Number(p.numero)}/${Number(p.total)}</td>
+        <td>${escapeHtml(formatarDataBr(p.vencimento))}</td>
+        <td>${formatarReais(p.valor)}</td>
+        <td><span class="badge ${cor}">${rotulo}</span>${p.status === 'Paga' && p.pagoPor ? `<div class="ficha-sub">por ${escapeHtml(p.pagoPor)}</div>` : ''}</td>
+        <td><div class="parcela-acoes">${acoes}</div></td>
+      </tr>`;
+  }).join('');
+
+  const algumaPaga = parcelas.some(p => p.status === 'Paga');
+  corpo.innerHTML = cabecalho + `
+    <div class="table-wrap">
+      <table class="parcelas-tabela">
+        <thead><tr><th>Parcela</th><th>Vencimento</th><th>Valor</th><th>Situação</th><th>Ações</th></tr></thead>
+        <tbody>${linhas}</tbody>
+      </table>
+    </div>
+    ${a.phone ? '' : '<p class="empty-hint">Sem telefone cadastrado nesta apólice: o botão de WhatsApp aparece quando a proposta tiver telefone.</p>'}
+    ${algumaPaga ? '' : `<details class="parcelas-refazer"><summary>Valores errados? Refazer parcelamento</summary>${formularioParcelamento(a, true)}</details>`}`;
+}
+
+async function salvarParcelamento(event) {
+  event.preventDefault();
+  if (!parcelasApoliceId) return;
+  try {
+    await apiFetch(`/apolices/${parcelasApoliceId}/parcelas`, {
+      method: 'POST',
+      body: JSON.stringify({
+        premio: document.getElementById('parcPremio')?.value || '',
+        quantidade: document.getElementById('parcQtd')?.value || '',
+        primeiroVencimento: document.getElementById('parcPrimeiro')?.value || '',
+      })
+    });
+    showSuccessNotification('Parcelas registradas.');
+    await openParcelasModal(parcelasApoliceId);
+    loadPolicies().catch(() => {});
+    loadAlertas().catch(() => {});
+  } catch (error) {
+    showErrorNotification(error.message || 'Não foi possível registrar as parcelas.');
+  }
+}
+
+async function marcarParcela(parcelaId, paga) {
+  try {
+    const dados = await apiFetch(`/parcelas/${parcelaId}/pagamento`, { method: 'POST', body: JSON.stringify({ paga }) });
+    const atual = await apiFetch(`/apolices/${parcelasApoliceId}/parcelas`);
+    renderParcelas({ ...atual, parcelas: dados.parcelas, resumo: dados.resumo });
+    showSuccessNotification(paga ? 'Parcela marcada como paga.' : 'Pagamento desfeito.');
+    loadPolicies().catch(() => {});
+    loadAlertas().catch(() => {});
+  } catch (error) {
+    showErrorNotification(error.message || 'Não foi possível atualizar a parcela.');
+  }
+}
+
+// ─────────────────────────────────────────────
+// Busca global (lupa no topo, atalho Ctrl+K)
+// ─────────────────────────────────────────────
+let buscaTimer = null;
+let buscaPrimeiraAcao = null;
+
+function toggleBuscaGlobal(event) {
+  if (event) event.stopPropagation();
+  const painel = document.getElementById('buscaPanel');
+  if (!painel) return;
+  if (painel.hidden) abrirBuscaGlobal(); else fecharBuscaGlobal();
+}
+
+function abrirBuscaGlobal() {
+  const painel = document.getElementById('buscaPanel');
+  if (!painel) return;
+  fecharNotificacoes();
+  painel.hidden = false;
+  document.getElementById('buscaBtn')?.setAttribute('aria-expanded', 'true');
+  const campo = document.getElementById('buscaGlobalInput');
+  if (campo) { campo.focus(); campo.select(); }
+}
+
+function fecharBuscaGlobal() {
+  const painel = document.getElementById('buscaPanel');
+  if (painel) painel.hidden = true;
+  document.getElementById('buscaBtn')?.setAttribute('aria-expanded', 'false');
+}
+
+function buscaGlobalDigitando() {
+  clearTimeout(buscaTimer);
+  buscaTimer = setTimeout(executarBuscaGlobal, 250);
+}
+
+function buscaGlobalTecla(event) {
+  if (event.key === 'Escape') { fecharBuscaGlobal(); return; }
+  if (event.key === 'Enter') {
+    event.preventDefault();
+    clearTimeout(buscaTimer);
+    executarBuscaGlobal().then(() => { if (buscaPrimeiraAcao) buscaPrimeiraAcao(); });
+  }
+}
+
+async function executarBuscaGlobal() {
+  const termo = (document.getElementById('buscaGlobalInput')?.value || '').trim();
+  const destino = document.getElementById('buscaResultados');
+  buscaPrimeiraAcao = null;
+  if (!destino) return;
+  if (termo.length < 2) {
+    destino.innerHTML = '<p class="empty-hint">Digite pelo menos 2 letras ou números.</p>';
+    return;
+  }
+  try {
+    const r = await apiFetch(`/busca?q=${encodeURIComponent(termo)}`);
+    if ((document.getElementById('buscaGlobalInput')?.value || '').trim() !== termo) return; // chegou resposta antiga
+    renderBuscaGlobal(r);
+  } catch (error) {
+    destino.innerHTML = `<p class="empty-hint">${escapeHtml(error.message || 'Não foi possível buscar.')}</p>`;
+  }
+}
+
+window.__buscaAcoes = [];
+function acaoBusca(fn) {
+  window.__buscaAcoes.push(fn);
+  return window.__buscaAcoes.length - 1;
+}
+
+function executarAcaoBusca(indice) {
+  const fn = window.__buscaAcoes[indice];
+  fecharBuscaGlobal();
+  if (fn) fn();
+}
+
+function renderBuscaGlobal(r) {
+  const destino = document.getElementById('buscaResultados');
+  window.__buscaAcoes = [];
+  const grupos = [];
+  const item = (titulo, detalhe, fn) => {
+    const i = acaoBusca(fn);
+    return `<button type="button" class="notif-item" onclick="executarAcaoBusca(${i})">
+      <div class="notif-item-title">${titulo}</div>${detalhe ? `<div class="notif-item-msg">${detalhe}</div>` : ''}</button>`;
+  };
+
+  if ((r.clientes || []).length) {
+    grupos.push(`<div class="notif-section-title">Clientes</div>` + r.clientes.map(c =>
+      item(escapeHtml(c.nome || 'Cliente'), `CPF ${escapeHtml(c.cpf)} · abrir ficha`, () => abrirFichaCliente(c.cpf))).join(''));
+  }
+  if ((r.apolices || []).length) {
+    const podeParcelas = ['vendedor', 'emissao', 'gestor'].includes(currentRole);
+    grupos.push(`<div class="notif-section-title">Apólices</div>` + r.apolices.map(a =>
+      item(`${escapeHtml(a.number || '-')} · ${escapeHtml(a.client || '')}`, `${escapeHtml(a.insurer || '-')} · ${escapeHtml(a.status || '-')}`, () => {
+        if (podeParcelas) {
+          irPara('apolice');
+          const campo = document.getElementById('apoliceSearch');
+          if (campo) { campo.value = a.number || ''; searchPolicies(); }
+        } else if (onlyDigits(a.cpf).length === 11) {
+          abrirFichaCliente(a.cpf);
+        }
+      })).join(''));
+  }
+  if ((r.propostas || []).length) {
+    grupos.push(`<div class="notif-section-title">Propostas em aberto</div>` + r.propostas.map(p =>
+      item(escapeHtml(p.client || ''), `${escapeHtml(p.insurer || '-')} · ${escapeHtml(p.type || '-')} · ${escapeHtml(p.status || '-')}`, () => abrirLink(`proposta:${Number(p.id)}`))).join(''));
+  }
+  if ((r.sinistros || []).length) {
+    grupos.push(`<div class="notif-section-title">Sinistros</div>` + r.sinistros.map(s =>
+      item(`${escapeHtml(s.protocol || '-')} · ${escapeHtml(s.client || '')}`, `${s.placa ? `Placa ${escapeHtml(s.placa)} · ` : ''}${escapeHtml(s.status || '-')}`, () => abrirLink(`sinistro:${Number(s.id)}`))).join(''));
+  }
+  buscaPrimeiraAcao = window.__buscaAcoes.length ? () => executarAcaoBusca(0) : null;
+  destino.innerHTML = grupos.length ? grupos.join('') : '<p class="empty-hint">Nada encontrado com esse termo.</p>';
+}
+
+document.addEventListener('click', event => {
+  const wrap = document.querySelector('.busca-wrap');
+  if (wrap && !wrap.contains(event.target)) fecharBuscaGlobal();
+});
+
+document.addEventListener('keydown', event => {
+  const digitando = ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName);
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+    event.preventDefault();
+    abrirBuscaGlobal();
+  } else if (event.key === '/' && !digitando) {
+    event.preventDefault();
+    abrirBuscaGlobal();
+  }
+});
