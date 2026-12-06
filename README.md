@@ -65,6 +65,9 @@ O SeguraTech centraliza esse fluxo em uma única plataforma: **apólices, propos
 - **Ficha do cliente:** por CPF, reúne apólices, propostas, sinistros e o histórico do cliente, respeitando o que cada perfil pode ver.
 - **Aviso de duplicidade:** ao digitar o CPF numa proposta ou sinistro novo, o sistema avisa se o cliente já tem proposta ou sinistro em aberto.
 - **Usuários:** o gestor cadastra a equipe, muda o perfil, redefine senhas e desativa quem saiu; cada pessoa troca a própria senha.
+- **Parcelas:** na emissão (ou depois, na tela de Apólices) registra prêmio, nº de parcelas e 1º vencimento. O sistema gera as parcelas mensais, permite marcar como paga e avisa no sininho 3 dias antes do vencimento e quando atrasa.
+- **Busca global:** lupa no topo (atalho `Ctrl+K` ou `/`) que acha cliente, CPF, placa, nº da apólice ou protocolo de sinistro e leva direto à ficha, à apólice ou ao sinistro, respeitando o perfil.
+- **WhatsApp:** botão ao lado do telefone (indicações, ficha, apólices e parcelas) abre a conversa com uma mensagem pronta para o contexto (indicação, apólice emitida, lembrete ou cobrança de parcela).
 - **Indicadores do gestor:** tempo médio na emissão, taxa e motivos de devolução, tempo para assumir e comunicar sinistros, conversão de indicações e números por vendedor.
 
 ## Fluxo de propostas
@@ -138,7 +141,7 @@ Acompanhamento ──► demais status ──► "Finalizado"
 
 ## Modelo de dados
 
-Banco `database.sqlite` com 9 tabelas:
+Banco `database.sqlite` com 11 tabelas:
 
 | Tabela | Finalidade |
 |---|---|
@@ -151,6 +154,8 @@ Banco `database.sqlite` com 9 tabelas:
 | `sinistros` | Sinistros, com origem (vendedor ou agente), responsável e dados da comunicação |
 | `sinistro_history` | Histórico de andamento de cada sinistro |
 | `sinistro_attachments` | Documentos vinculados a um sinistro |
+| `notifications` | Avisos do sininho, por usuário |
+| `installments` | Parcelas de cada apólice, com vencimento, valor e pagamento |
 
 O esquema evolui por migração aditiva: no início do servidor, colunas novas são criadas com `ALTER TABLE`, sem apagar dados existentes.
 
@@ -182,6 +187,9 @@ O esquema evolui por migração aditiva: no início do servidor, colunas novas s
 | RF10 | Autopreenchimento de dados do cliente por CPF ou número da apólice |
 | RF11 | Dashboard com indicadores por perfil |
 | RF12 | Assistente Segu para dúvidas do corretor |
+| RF13 | Controle de parcelas da apólice, com marcação de pagamento e avisos de vencimento e atraso |
+| RF14 | Busca global por nome, CPF, placa, nº da apólice ou protocolo |
+| RF15 | Contato pelo WhatsApp com mensagem pronta conforme o contexto |
 
 ## Requisitos não funcionais
 
@@ -214,6 +222,7 @@ seguratech/
 │   ├── test_permissoes.py     # Testes da API com o servidor rodando
 │   ├── test_unidades.py       # Testes de CPF e da máscara de dados do Segu
 │   ├── test_funcionalidades.py # Notificações, alertas, ficha, usuários e indicadores
+│   ├── test_parcelas_busca.py  # Parcelas, avisos de vencimento, telefone e busca global
 │   └── limpar_dados.py        # Limpa dados de teste (com backup)
 └── uploads/                   # Arquivos enviados (fora do Git)
     ├── propostas/
@@ -300,6 +309,7 @@ python scripts/test_unidades.py
 
 # Com o servidor rodando em http://localhost:3000 (e SEED_DEMO_DATA=1)
 python scripts/test_funcionalidades.py   # notificações, alertas, ficha, usuários, indicadores
+python scripts/test_parcelas_busca.py    # parcelas, avisos, telefone, busca global (leva ~1 min)
 python scripts/test_permissoes.py        # permissões e segurança (rode por último)
 ```
 
@@ -348,6 +358,9 @@ O último teste do `test_permissoes.py` confere que, durante o bloqueio, nem a s
 | `POST` | `/api/usuarios/<id>/senha` | Redefine a senha de um usuário (gestor) |
 | `POST` | `/api/me/senha` | Troca a própria senha |
 | `GET` | `/api/gestor/indicadores` | Indicadores de desempenho (gestor) |
+| `GET/POST` | `/api/apolices/<id>/parcelas` | Consulta ou registra o parcelamento da apólice |
+| `POST` | `/api/parcelas/<id>/pagamento` | Marca a parcela como paga ou desfaz |
+| `GET` | `/api/busca?q=` | Busca global por cliente, CPF, placa, apólice ou protocolo |
 
 Roteiro completo de testes em `API_TESTS.sh`.
 
