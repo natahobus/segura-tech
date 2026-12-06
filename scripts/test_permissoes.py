@@ -27,7 +27,8 @@ USERS = {
 }
 
 
-def request_json(method: str, path: str, token: str | None = None, payload: Dict[str, Any] | None = None) -> Tuple[int, Any]:
+def request_json(method: str, path: str, token: str | None = None, payload: Dict[str, Any] | None = None,
+                 extra_headers: Dict[str, str] | None = None) -> Tuple[int, Any]:
     url = BASE_URL.rstrip('/') + path
     data = None
     headers = {}
@@ -36,6 +37,8 @@ def request_json(method: str, path: str, token: str | None = None, payload: Dict
         headers['Content-Type'] = 'application/json'
     if token:
         headers['x-auth-token'] = token
+    if extra_headers:
+        headers.update(extra_headers)
 
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
@@ -162,7 +165,8 @@ def main() -> None:
         raise AssertionError(f'Esperava 400 para status inválido em sinistro; recebeu {status} / {resp}')
 
     # ETAPA A: senhas devem ser armazenadas com hash e não em texto puro
-    db_path = os.path.join(os.path.dirname(__file__), '..', 'database.sqlite')
+    data_dir = os.environ.get('DATA_DIR', '').strip() or os.path.join(os.path.dirname(__file__), '..')
+    db_path = os.path.join(data_dir, 'database.sqlite')
     with sqlite3.connect(db_path) as conn:
         rows = conn.execute("SELECT username, password FROM users").fetchall()
         for username, password in rows:
@@ -248,7 +252,7 @@ def main() -> None:
 
     # vendedor não consegue forçar status/origem: o servidor decide
     status, resp = request_json('POST', '/api/sinistros', token=tv, payload={
-        'policyNumber': '0009821-4', 'client': 'Cliente vendedor teste', 'cpf': '111.222.333-44',
+        'policyNumber': '0009821-4', 'client': 'Cliente vendedor teste', 'cpf': '111.222.333-96',
         'insurer': 'Porto Seguro', 'type': 'Automóvel',
         'status': 'Em andamento', 'origem': 'sinistro',
         'observacoesVendedor': 'Cliente enviou documentação por WhatsApp.',
@@ -275,7 +279,7 @@ def main() -> None:
     status, _ = request_json('POST', f'/api/sinistros/{claim_id}/enviar', token=tv, payload={})
     expect('enviar sem descrição/data', status, 400)
     status, _ = request_json('PUT', f'/api/sinistros/{claim_id}', token=tv, payload={
-        'client': 'Cliente vendedor teste', 'cpf': '111.222.333-44',
+        'client': 'Cliente vendedor teste', 'cpf': '111.222.333-96',
         'description': 'Colisão traseira no cruzamento.', 'sinistroDate': '2026-10-20'})
     expect('vendedor edita rascunho', status, 200)
     status, _ = request_json('POST', f'/api/sinistros/{claim_id}/enviar', token=tv, payload={})
@@ -348,6 +352,33 @@ def main() -> None:
         'policyNumber': '0009821-4', 'client': 'Cliente direto', 'insurer': 'Porto Seguro', 'type': 'Automóvel', 'origem': 'vendedor'})
     expect('agente abre do zero', status, 201)
     expect('origem do agente', resp.get('origem'), 'sinistro')
+
+    # CPF com dígitos verificadores errados é recusado
+    status, resp = request_json('POST', '/api/propostas', token=tokens['vendedor'], payload={
+        'client': 'Cliente CPF inválido', 'cpf': '123.456.789-00', 'insurer': 'Porto Seguro', 'type': 'Automóvel'})
+    assert_status('proposta com CPF de dígito errado', status, 400)
+    if 'verificadores' not in str(resp.get('message', '')):
+        raise AssertionError(f'Mensagem de CPF inválido inesperada: {resp}')
+
+    # Bloqueio de login: trocar o X-Forwarded-For a cada tentativa não escapa do bloqueio
+    spoof_user = 'usuario_spoof'
+    spoof_status = []
+    for i in range(1, 13):
+        status, _ = request_json('POST', '/api/login', payload={'username': spoof_user, 'password': f'x{i}'},
+                                 extra_headers={'X-Forwarded-For': f'10.20.30.{i}'})
+        spoof_status.append(status)
+    if 429 not in spoof_status:
+        raise AssertionError(f'Trocar o X-Forwarded-For não deveria escapar do bloqueio: {spoof_status}')
+
+    # Bloqueio de login: durante o bloqueio, nem a senha CORRETA entra.
+    # Fica por último porque deixa o usuário "sinistro" bloqueado por 5 minutos
+    # (reinicie o servidor para liberar antes disso).
+    for i in range(1, 6):
+        request_json('POST', '/api/login', payload={'username': 'sinistro', 'password': f'errada-{i}'})
+    status, resp = request_json('POST', '/api/login', payload={'username': 'sinistro', 'password': USERS['sinistro']})
+    assert_status('senha correta durante o bloqueio', status, 429)
+    if resp.get('token'):
+        raise AssertionError('O login não pode devolver token durante o bloqueio.')
 
     print('OK: permissões por perfil, segurança e regras de negócio conferem com os critérios esperados.')
 

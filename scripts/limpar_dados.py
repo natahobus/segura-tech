@@ -15,8 +15,9 @@ import sys
 from datetime import datetime
 
 RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DB = os.path.join(RAIZ, 'database.sqlite')
-UPLOADS = os.path.join(RAIZ, 'uploads')
+DADOS = os.environ.get('DATA_DIR', '').strip() or RAIZ
+DB = os.path.join(DADOS, 'database.sqlite')
+UPLOADS = os.path.join(DADOS, 'uploads')
 TABELAS = [
     'sinistro_attachments', 'sinistro_history', 'sinistros',
     'proposal_history', 'proposals', 'policies', 'leads', 'sessions',
