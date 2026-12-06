@@ -8,6 +8,7 @@ import sqlite3
 import os
 import secrets
 import json
+import re
 from datetime import datetime, timedelta, timezone
 from flask import Flask, request, jsonify, send_from_directory, g, Response
 from flask_cors import CORS
@@ -34,7 +35,12 @@ app = Flask(__name__, static_folder='public', static_url_path='')
 app.config['MAX_CONTENT_LENGTH'] = 10 * 1024 * 1024
 CORS(app)
 
-DB_PATH = os.path.join(os.path.dirname(__file__), 'database.sqlite')
+# DATA_DIR permite guardar banco e arquivos fora da pasta do código
+# (por exemplo, num disco persistente do Render montado em /var/data).
+DATA_DIR = os.environ.get('DATA_DIR', '').strip() or os.path.dirname(os.path.abspath(__file__))
+os.makedirs(DATA_DIR, exist_ok=True)
+DB_PATH = os.path.join(DATA_DIR, 'database.sqlite')
+UPLOADS_DIR = os.path.join(DATA_DIR, 'uploads')
 
 
 # ─────────────────────────────────────────────
@@ -72,8 +78,8 @@ def db_run(sql, params=()):
     return cur.lastrowid
 
 
-PROPOSTAS_UPLOAD = os.path.join(os.path.dirname(__file__), 'uploads', 'propostas')
-POLICIES_UPLOAD = os.path.join(os.path.dirname(__file__), 'uploads', 'policies')
+PROPOSTAS_UPLOAD = os.path.join(UPLOADS_DIR, 'propostas')
+POLICIES_UPLOAD = os.path.join(UPLOADS_DIR, 'policies')
 # Dados de demonstração (apólices, indicações, propostas, sinistros) só entram com SEED_DEMO_DATA=1
 SEED_DEMO_DATA = os.environ.get('SEED_DEMO_DATA', '0') == '1'
 
@@ -84,13 +90,28 @@ def only_digits(value):
     return ''.join(ch for ch in str(value or '') if ch.isdigit())
 
 
+def cpf_valido(digits):
+    """Confere os dois dígitos verificadores de um CPF com 11 números."""
+    if len(digits) != 11 or digits == digits[0] * 11:
+        return False
+    nums = [int(ch) for ch in digits]
+    for tamanho in (9, 10):
+        soma = sum(n * peso for n, peso in zip(nums[:tamanho], range(tamanho + 1, 1, -1)))
+        digito = (soma * 10) % 11 % 10
+        if digito != nums[tamanho]:
+            return False
+    return True
+
+
 def cpf_error(cpf, required=True):
-    """Retorna mensagem de erro se o CPF não tiver exatamente 11 dígitos."""
+    """Retorna mensagem de erro se o CPF não tiver 11 dígitos ou se os dígitos verificadores não conferirem."""
     digits = only_digits(cpf)
     if not digits:
         return 'Informe o CPF.' if required else None
     if len(digits) != 11:
         return 'CPF inválido: informe os 11 números.'
+    if not cpf_valido(digits):
+        return 'CPF inválido: os dígitos verificadores não conferem.'
     return None
 
 
@@ -406,10 +427,10 @@ def init_db():
         c.executemany(
             "INSERT INTO proposals (policyNumber,client,cpf,insurer,type,seller,status,createdAt,notes,firstDueDate,pdfFilename,pdfOriginalName) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
             [
-                ('PROP-001','Roberto Farias','123.111.222-00','Porto Seguro','Automóvel','vendedor','Em elaboração','2026-05-28','Aguardando análise','2026-07-10',None,None),
-                ('PROP-002','Beatriz Lemos','123.111.222-01','Allianz','Vida','vendedor','Em elaboração','2026-05-29','Enviar proposta','2026-07-15',None,None),
-                ('PROP-003','Carlos Diniz','123.111.222-02','SulAmérica','Residencial','vendedor','Aguardando emissão','2026-05-30','Em análise emissão','2026-07-20',None,None),
-                ('PROP-004','Maria Oliveira','123.111.222-03','Bradesco Seguros','Vida','vendedor','Devolvida','2026-06-01','Erro cadastral: CPF divergente do documento','2026-07-05',None,None),
+                ('PROP-001','Roberto Farias','123.111.221-26','Porto Seguro','Automóvel','vendedor','Em elaboração','2026-05-28','Aguardando análise','2026-07-10',None,None),
+                ('PROP-002','Beatriz Lemos','123.111.222-07','Allianz','Vida','vendedor','Em elaboração','2026-05-29','Enviar proposta','2026-07-15',None,None),
+                ('PROP-003','Carlos Diniz','123.111.223-98','SulAmérica','Residencial','vendedor','Aguardando emissão','2026-05-30','Em análise emissão','2026-07-20',None,None),
+                ('PROP-004','Maria Oliveira','123.111.224-79','Bradesco Seguros','Vida','vendedor','Devolvida','2026-06-01','Erro cadastral: CPF divergente do documento','2026-07-05',None,None),
             ]
         )
 
@@ -418,7 +439,7 @@ def init_db():
         c.executemany(
             "INSERT INTO sinistros (policyNumber,client,cpf,insurer,type,status,openedAt,protocol,description,sinistroDate,avisoDate,oficina,seller,numeroSinistro,veiculoModelo,veiculoPlaca,tipoEnvolvido,isFinalizado) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             [
-                ('0009821-4','João Ferreira','123.456.789-00','Porto Seguro','Colisão','Em andamento','2026-05-02','PSB-2026-04821','Colisão traseira na Av. Brasil','2026-04-30','2026-05-01','Oficina Central Auto','vendedor','SIN-2026-001','Honda Civic','ABC-1234','segurado',0),
+                ('0009821-4','João Ferreira','123.456.789-09','Porto Seguro','Colisão','Em andamento','2026-05-02','PSB-2026-04821','Colisão traseira na Av. Brasil','2026-04-30','2026-05-01','Oficina Central Auto','vendedor','SIN-2026-001','Honda Civic','ABC-1234','segurado',0),
                 ('0008216-7','Maria Santos','987.654.321-00','Allianz','Roubo','Aguardando vistoria','2026-04-28','ALZ-2026-02203','Furto de bagagem','2026-04-25','2026-04-26','Oficina Sul','vendedor','SIN-2026-002','Fiat Uno','XYZ-9999','terceiro',0),
             ]
         )
@@ -561,25 +582,60 @@ MAX_SINISTRO_ATTACHMENTS = 15
 
 
 def get_client_identifier():
-    forwarded = request.headers.get('X-Forwarded-For')
-    if forwarded:
-        try:
-            return forwarded.split(',')[0].strip()
-        except Exception:
-            return forwarded.strip()
+    """IP do cliente para o controle de tentativas de login.
+
+    Atrás de um proxy (como o do Render), o IP real é o ÚLTIMO item do
+    X-Forwarded-For, que é acrescentado pelo próprio proxy. Os itens anteriores
+    vêm de quem fez a requisição e podem ser forjados, por isso não são usados.
+    """
+    forwarded = request.headers.get('X-Forwarded-For', '')
+    partes = [p.strip() for p in forwarded.split(',') if p.strip()]
+    if partes:
+        return partes[-1]
     return request.remote_addr or 'unknown'
 
 
+LOGIN_JANELA_SEGUNDOS = 300      # 5 minutos
+LOGIN_MAX_POR_IP = 5             # erros do mesmo IP para o mesmo usuário
+LOGIN_MAX_POR_USUARIO = 10       # erros para o mesmo usuário, de qualquer IP
+
+
+def _chaves_login(username):
+    usuario = str(username or '').strip().lower()
+    return f"ip:{get_client_identifier()}:{usuario}", f"user:{usuario}"
+
+
+def _tentativas_recentes(chave, agora):
+    recentes = [ts for ts in LOGIN_ATTEMPTS.get(chave, []) if agora - ts < LOGIN_JANELA_SEGUNDOS]
+    if recentes:
+        LOGIN_ATTEMPTS[chave] = recentes
+    else:
+        LOGIN_ATTEMPTS.pop(chave, None)
+    return recentes
+
+
+def login_bloqueado(username):
+    """True se o usuário está bloqueado. É conferido ANTES da senha, então durante
+    o bloqueio nem a senha correta é aceita."""
+    agora = datetime.now(timezone.utc).timestamp()
+    chave_ip, chave_usuario = _chaves_login(username)
+    return (len(_tentativas_recentes(chave_ip, agora)) >= LOGIN_MAX_POR_IP
+            or len(_tentativas_recentes(chave_usuario, agora)) >= LOGIN_MAX_POR_USUARIO)
+
+
 def register_failed_login(username):
-    key = f"{get_client_identifier()}:{str(username or '').strip().lower()}"
-    now = datetime.now(timezone.utc).timestamp()
-    attempts = LOGIN_ATTEMPTS.get(key, [])
-    attempts = [ts for ts in attempts if now - ts < 300]
-    attempts.append(now)
-    LOGIN_ATTEMPTS[key] = attempts
-    if len(attempts) >= 5:
-        return True
-    return False
+    """Registra um erro de senha e devolve True se o usuário ficou bloqueado."""
+    agora = datetime.now(timezone.utc).timestamp()
+    for chave in _chaves_login(username):
+        tentativas = _tentativas_recentes(chave, agora)
+        tentativas.append(agora)
+        LOGIN_ATTEMPTS[chave] = tentativas
+    return login_bloqueado(username)
+
+
+def clear_failed_logins(username):
+    for chave in _chaves_login(username):
+        LOGIN_ATTEMPTS.pop(chave, None)
 
 
 def validate_sinistro_status(status):
@@ -628,6 +684,9 @@ def api_login():
     if not username or not password:
         return jsonify(message='Credenciais inválidas.'), 400
 
+    if login_bloqueado(username):
+        return jsonify(message='Muitas tentativas de login. Tente novamente em alguns minutos.'), 429
+
     user = db_get("SELECT * FROM users WHERE username=?", (username,))
     if not user or not verify_password(user['password'], password):
         if register_failed_login(username):
@@ -637,8 +696,7 @@ def api_login():
     if not user['password'].startswith(('pbkdf2:', 'scrypt:', 'argon2:')):
         db_run("UPDATE users SET password=? WHERE id=?", (hash_password(password), user['id']))
 
-    login_key = f"{get_client_identifier()}:{username.lower()}"
-    LOGIN_ATTEMPTS.pop(login_key, None)
+    clear_failed_logins(username)
 
     db_run("DELETE FROM sessions WHERE user_id=?", (user['id'],))
     token = secrets.token_hex(32)
@@ -1792,7 +1850,7 @@ def api_add_attachment(sid):
 
     document_type = str(request.form.get('documentType', '') or '').strip() or 'Documento'
 
-    upload_folder = os.path.join(os.path.dirname(__file__), 'uploads', 'sinistros')
+    upload_folder = os.path.join(UPLOADS_DIR, 'sinistros')
     os.makedirs(upload_folder, exist_ok=True)
 
     import time
@@ -1838,7 +1896,7 @@ def api_download_attachment(sid, aid):
     if not sinistro_access_ok(u, sinistro):
         return jsonify(message='Sinistro não encontrado.'), 404
 
-    upload_folder = os.path.join(os.path.dirname(__file__), 'uploads', 'sinistros')
+    upload_folder = os.path.join(UPLOADS_DIR, 'sinistros')
     return send_from_directory(upload_folder, attachment['filename'], as_attachment=True, download_name=attachment['originalName'])
 
 
@@ -2049,6 +2107,20 @@ def api_finalizar_sinistro(sid):
 # ─────────────────────────────────────────────
 # Segu — Assistente IA
 # ─────────────────────────────────────────────
+# Dados pessoais que nunca devem sair do servidor rumo ao modelo de IA (LGPD).
+_RE_EMAIL = re.compile(r'[\w.+-]+@[\w-]+(?:\.[\w-]+)+')
+_RE_CPF = re.compile(r'(?<!\d)\d{3}[.\s]?\d{3}[.\s]?\d{3}[-.\s]?\d{2}(?!\d)')
+_RE_TELEFONE = re.compile(r'(?<!\d)(?:\+?55[\s-]?)?(?:\(?\d{2}\)?[\s-]?)?9?\d{4}[\s-]?\d{4}(?!\d)')
+
+
+def mascarar_dados_pessoais(texto):
+    """Troca e-mail, CPF e telefone por marcadores antes de enviar o texto à IA."""
+    texto = _RE_EMAIL.sub('[E-MAIL]', str(texto or ''))
+    texto = _RE_CPF.sub('[CPF]', texto)
+    texto = _RE_TELEFONE.sub('[TELEFONE]', texto)
+    return texto
+
+
 @app.post('/api/chat')
 @auth_required
 def api_chat():
@@ -2082,7 +2154,7 @@ def api_chat():
             content = item.get('content', '')
             if role not in ('user', 'assistant') or not isinstance(content, str):
                 continue
-            historico.append({'role': role, 'content': content[:1000]})
+            historico.append({'role': role, 'content': mascarar_dados_pessoais(content[:1000])})
     historico = historico[-20:]
 
     u = g.user
@@ -2117,7 +2189,7 @@ Formato:
     mensagens = [
         {'role': 'system', 'content': system_prompt},
         *historico,
-        {'role': 'user', 'content': pergunta}
+        {'role': 'user', 'content': mascarar_dados_pessoais(pergunta)}
     ]
 
     payload = json.dumps({

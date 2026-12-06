@@ -16,7 +16,7 @@ fi
 
 # Instala dependências
 echo "[INFO] Verificando dependências..."
-python3 -m pip install flask flask-cors --quiet 2>&1 | tail -1
+python3 -m pip install -r requirements.txt --quiet 2>&1 | tail -1
 
 echo "[INFO] Iniciando servidor na porta 3000..."
 echo "[INFO] Acesse: http://localhost:3000"

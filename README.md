@@ -179,19 +179,22 @@ O esquema evolui por migração aditiva: no início do servidor, colunas novas s
 
 ## Requisitos não funcionais
 
-| ID | Categoria | Descrição |
+Os mesmos do artigo, cada um com a evidência que comprova o atendimento.
+
+| ID | Requisito | Como é comprovado |
 |---|---|---|
-| RNF01 | Desempenho | Aplicação local de um servidor, SQLite em modo WAL, listagens simples |
-| RNF02 | Segurança | Senhas com hash (PBKDF2/scrypt), sessão com token opaco de 7 dias, bloqueio após tentativas de login inválidas (HTTP 429), permissões validadas no backend (403/404), upload restrito por extensão, tamanho e conteúdo |
-| RNF03 | Usabilidade | Interface responsiva, máscaras de entrada, atalhos de login por perfil (`v`/`e`/`s`/`g`) |
-| RNF04 | Manutenibilidade | Rotas Flask com helpers de banco, API testável por `API_TESTS.sh` e `scripts/test_permissoes.py` |
-| RNF05 | Escalabilidade | Estrutura preparada para trocar o SQLite por PostgreSQL ou MySQL sem mudar o contrato da API |
+| RNF01 | **Segurança:** senhas com hash PBKDF2-SHA256; sessão com token opaco de 7 dias; após 5 senhas erradas em 5 minutos o login fica bloqueado (HTTP 429), inclusive para a senha correta; permissões validadas no backend (403/404) | `scripts/test_permissoes.py` |
+| RNF02 | **Upload seguro:** só PDF, JPG e PNG, até 10 MB, com conferência do cabeçalho do PDF | `scripts/test_permissoes.py` |
+| RNF03 | **Usabilidade:** interface responsiva, máscaras de CPF e telefone, fim da vigência calculado automaticamente | Telas no celular e nos formulários (figura no artigo) |
+| RNF04 | **Manutenibilidade:** API testável de forma automatizada; o banco evolui por migração aditiva, sem perder dados | `scripts/test_permissoes.py`, `scripts/test_unidades.py` e a migração em `init_db()` |
+| RNF05 | **Portabilidade:** roda em diferentes sistemas operacionais só com Python e as bibliotecas de `requirements.txt`, sem banco externo | Executa no Windows (`start.bat`) e no Linux do Render |
 
 ## Estrutura do projeto
 
 ```
 seguratech/
 ├── server.py                  # API Flask (rotas, regras de negócio, banco)
+├── requirements.txt           # Dependências Python
 ├── database.sqlite            # Banco local (gerado na execução, fora do Git)
 ├── API_TESTS.sh               # Roteiro de testes da API (curl)
 ├── start.sh / start.bat       # Sobem o ambiente (Linux/Mac e Windows)
@@ -202,7 +205,8 @@ seguratech/
 │   ├── app.js                 # Lógica das telas e chamadas à API
 │   └── styles.css             # Estilos
 ├── scripts/
-│   ├── test_permissoes.py     # Testes de permissão por perfil
+│   ├── test_permissoes.py     # Testes da API com o servidor rodando
+│   ├── test_unidades.py       # Testes de CPF e da máscara de dados do Segu
 │   └── limpar_dados.py        # Limpa dados de teste (com backup)
 └── uploads/                   # Arquivos enviados (fora do Git)
     ├── propostas/
@@ -223,7 +227,7 @@ cd segura-tech
 copy .env.example .env        # no Linux/Mac: cp .env.example .env
 
 # 3. Instale as dependências
-pip install flask flask-cors python-dotenv requests
+pip install -r requirements.txt
 
 # 4. Rode o servidor
 python server.py
@@ -239,6 +243,7 @@ Abra `http://localhost:3000` no navegador.
 | `OPENROUTER_API_KEY` | Chave da API usada pelo assistente Segu |
 | `OPENROUTER_MODEL` | Modelo de IA do Segu |
 | `APP_URL` | Endereço da aplicação |
+| `DATA_DIR` | Pasta do banco (`database.sqlite`) e dos arquivos enviados (`uploads/`). Vazio = pasta do projeto |
 | `SEED_DEMO_DATA` | Com valor `1`, cria apólices, indicações, propostas e sinistros de exemplo em um banco vazio. Sem isso, o banco nasce só com os 4 usuários |
 
 O arquivo `.env` guarda segredos e **não deve ser enviado ao Git**; o `.gitignore` já o protege.
@@ -262,11 +267,13 @@ Na tela de login, as teclas `v`, `e`, `s` e `g` preenchem o usuário e a senha d
 ### Publicar no Render
 
 1. **New → Web Service**, conectando este repositório (branch `main`, Language **Python 3**).
-2. Build command: `pip install flask flask-cors python-dotenv requests gunicorn`
+2. Build command: `pip install -r requirements.txt`
 3. Start command: `gunicorn server:app --workers 1 --threads 4 --bind 0.0.0.0:$PORT`
 4. Variáveis: `SEED_DEMO_DATA=1`, `OPENROUTER_MODEL` e, para o Segu, `OPENROUTER_API_KEY`.
 
 Use **um único worker**: o SQLite e o controle de tentativas de login ficam no próprio processo.
+
+**Para os dados não sumirem a cada reinício** (o disco do plano gratuito é apagado), anexe um *Persistent Disk* (planos pagos) montado em `/var/data` e defina `DATA_DIR=/var/data`.
 
 ### Limpar os dados de teste
 
@@ -280,11 +287,15 @@ O script mostra o que será apagado, pede que você digite `LIMPAR`, salva um ba
 
 ### Testes automatizados
 
-Com o servidor rodando em `http://localhost:3000`:
-
 ```bash
+# Sem servidor: CPF e máscara de dados pessoais do Segu
+python scripts/test_unidades.py
+
+# Com o servidor rodando em http://localhost:3000
 python scripts/test_permissoes.py
 ```
+
+O último teste do `test_permissoes.py` confere que, durante o bloqueio, nem a senha correta entra. Por isso o usuário `sinistro` fica bloqueado por 5 minutos depois da execução; reinicie o servidor para liberar antes.
 
 ## Perfis de acesso
 
@@ -323,9 +334,12 @@ Roteiro completo de testes em `API_TESTS.sh`.
 
 ## Estado atual e próximos passos
 
-Este é um **protótipo funcional** do Projeto de Desenvolvimento II. Pontos mapeados para evoluir:
+Este é um **protótipo funcional** do Projeto de Desenvolvimento II.
 
-- Validar os dígitos verificadores do CPF, além da quantidade de números.
+Proteção de dados no assistente Segu: antes de a pergunta ir para a IA, o servidor troca CPF, telefone e e-mail por marcadores (`[CPF]`, `[TELEFONE]`, `[E-MAIL]`). O modelo também não tem acesso ao banco: recebe só o nome e o perfil de quem pergunta, a pergunta e as últimas 20 mensagens.
+
+Pontos mapeados para evoluir:
+
 - Permitir ao vendedor remover um anexo enviado por engano.
 - Ajustar o contador do menu "Sinistros" para contar só os que aguardam comunicação.
 - Aviso de prazo para sinistro parado sem ser assumido.
