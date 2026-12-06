@@ -6,7 +6,7 @@ let convertingLeadId = null;
 let naoRenovadoPolicyId = null;
 let activeRenewalPolicyId = null;
 let cachedPolicies = [];
-const screens = ['dashboard', 'indicacoes', 'renovacao', 'novoseguro', 'seguros', 'apolice', 'emissao', 'sinistros'];
+const screens = ['dashboard', 'indicacoes', 'renovacao', 'novoseguro', 'seguros', 'apolice', 'emissao', 'sinistros', 'clientes', 'usuarios'];
 let searchTimeout = null;
 
 // Inicialização
@@ -37,6 +37,7 @@ async function initApp() {
     // Carregar vendedores primeiro, antes de qualquer outra coisa
     await loadVendedores();
     await refreshAll();
+    iniciarAtualizacaoAutomatica();
   } catch (error) {
     showErrorNotification('Falha ao inicializar. Redirecionando para login.');
     localStorage.removeItem('seguraTechToken');
@@ -67,10 +68,10 @@ function showScreen(name, topbarBtn, sidebarItem) {
 
 function allowedRoles() {
   const rolesMap = {
-    vendedor: ['dashboard', 'indicacoes', 'renovacao', 'novoseguro', 'seguros', 'apolice', 'sinistros'],
-    emissao: ['dashboard', 'emissao', 'apolice'],
-    sinistro: ['dashboard', 'sinistros', 'apolice'],
-    gestor: ['dashboard', 'indicacoes', 'renovacao', 'apolice', 'emissao', 'sinistros']
+    vendedor: ['dashboard', 'indicacoes', 'renovacao', 'novoseguro', 'seguros', 'apolice', 'sinistros', 'clientes'],
+    emissao: ['dashboard', 'emissao', 'apolice', 'clientes'],
+    sinistro: ['dashboard', 'sinistros', 'apolice', 'clientes'],
+    gestor: ['dashboard', 'indicacoes', 'renovacao', 'apolice', 'emissao', 'sinistros', 'clientes', 'usuarios']
   };
   return rolesMap[currentRole] || ['dashboard'];
 }
@@ -220,7 +221,11 @@ async function refreshAll() {
       loadSinistros().catch(e => console.warn('Sinistros:', e)),
       loadSinistroChart().catch(e => console.warn('Chart:', e)),
       loadRenovacoes().catch(e => console.warn('Renovacoes:', e)),
-      loadSeguros().catch(e => console.warn('Seguros:', e))
+      loadSeguros().catch(e => console.warn('Seguros:', e)),
+      loadNotificacoes().catch(e => console.warn('Notificações:', e)),
+      loadAlertas().catch(e => console.warn('Alertas:', e)),
+      loadIndicadoresGestor().catch(e => console.warn('Indicadores:', e)),
+      loadUsuarios().catch(e => console.warn('Usuários:', e))
     ]);
   } catch (error) {
     console.error('RefreshAll error:', error);
@@ -1436,6 +1441,7 @@ function renderPolicyTable(policies) {
         ${p.pdfFilename ? `<button class="btn secondary" style="padding:6px 12px;font-size:12px;" onclick="downloadPolicyPdf(${p.id}, '${escapeAttribute(p.number || 'apolice')}')">Baixar</button>` : ''}
         ${canAttach && !p.pdfFilename ? `<label class="btn secondary" style="padding:6px 12px;font-size:12px;cursor:pointer;">Anexar PDF<input type="file" accept=".pdf,application/pdf" style="display:none;" onchange="attachPolicyPdfInline(${p.id}, this)"></label>` : ''}
         ${!p.pdfFilename && !canAttach ? '<span style="color:var(--text-muted);font-size:13px;">Sem PDF</span>' : ''}
+        ${onlyDigits(p.cpf).length === 11 ? `<button class="btn secondary" style="padding:6px 12px;font-size:12px;" onclick="abrirFichaCliente('${onlyDigits(p.cpf)}')">Ficha</button>` : ''}
       </td>
     </tr>
   `).join('') : '<tr><td colspan="7" style="text-align:center;color:var(--text-muted);padding:32px;">Nenhuma apólice encontrada. Use a busca acima.</td></tr>';
@@ -2159,7 +2165,13 @@ async function openSinistroModal(sinistroId) {
     document.getElementById('modalStatus').innerHTML = `<span class="badge ${getStatusBadgeClass(data.status)}">${escapeHtml(data.status || '-')}</span>`;
     document.getElementById('modalTipoEnvolvido').textContent = data.tipoEnvolvido === 'terceiro' ? 'Terceiro' : 'Segurado';
     document.getElementById('modalNome').textContent = data.client || '-';
-    document.getElementById('modalCpf').textContent = data.cpf || '-';
+    const modalCpfEl = document.getElementById('modalCpf');
+    const cpfDigitos = onlyDigits(data.cpf);
+    if (cpfDigitos.length === 11) {
+      modalCpfEl.innerHTML = `${escapeHtml(data.cpf)} <button type="button" class="link-btn" onclick="closeSinistroModal(); abrirFichaCliente('${cpfDigitos}')">ver ficha</button>`;
+    } else {
+      modalCpfEl.textContent = data.cpf || '-';
+    }
     document.getElementById('modalSeller').textContent = data.sellerName || '-';
     document.getElementById('modalPolicy').textContent = data.policyNumber || '-';
     document.getElementById('modalInsurer').textContent = data.insurer || '-';
@@ -2491,6 +2503,7 @@ function renderAttachments(attachments) {
       </div>
       <div class="attachment-actions">
         <button class="btn secondary" style="padding:6px 12px;font-size:12px;" onclick="downloadAttachment(${item.id})">Download</button>
+        ${podeRemoverAnexo(currentSinistroData) ? `<button class="btn secondary" style="padding:6px 12px;font-size:12px;color:var(--red);" onclick="removerAnexo(${item.id}, '${escapeAttribute(item.originalName || 'documento')}')">Remover</button>` : ''}
       </div>
     </div>
   `).join('');
@@ -2897,3 +2910,480 @@ document.addEventListener('input', event => {
   if (!ready) return;
   autofillTimers[el.id] = setTimeout(() => autofillCliente(form, by), 450);
 });
+// ─────────────────────────────────────────────
+// PD2: notificações, alertas de prazo, ficha do cliente, duplicidade,
+// anexos, usuários e indicadores do gestor
+// ─────────────────────────────────────────────
+
+let notifTimer = null;
+let alertasTimer = null;
+let notifItens = [];
+let alertasAtuais = [];
+
+function iniciarAtualizacaoAutomatica() {
+  clearInterval(notifTimer);
+  clearInterval(alertasTimer);
+  notifTimer = setInterval(() => { if (!document.hidden) loadNotificacoes().catch(() => {}); }, 30000);
+  alertasTimer = setInterval(() => { if (!document.hidden) loadAlertas().catch(() => {}); }, 120000);
+}
+
+function tempoRelativo(dataTexto) {
+  if (!dataTexto) return '';
+  const iso = String(dataTexto).replace(' ', 'T') + (String(dataTexto).length > 10 ? 'Z' : 'T00:00:00Z');
+  const data = new Date(iso);
+  if (isNaN(data)) return escapeHtml(dataTexto);
+  const minutos = Math.round((Date.now() - data.getTime()) / 60000);
+  if (minutos < 1) return 'agora';
+  if (minutos < 60) return `há ${minutos} min`;
+  const horas = Math.round(minutos / 60);
+  if (horas < 24) return `há ${horas} h`;
+  const dias = Math.round(horas / 24);
+  if (dias < 7) return `há ${dias} dia${dias > 1 ? 's' : ''}`;
+  return data.toLocaleDateString('pt-BR');
+}
+
+// Navega para uma tela marcando o item certo no menu
+function irPara(tela) {
+  if (!allowedRoles().includes(tela)) return false;
+  const btn = document.querySelector(`.topbar-nav-btn[onclick*="'${tela}'"]`);
+  const item = document.querySelector(`.sidebar-item[onclick*="'${tela}'"]`);
+  showScreen(tela, btn, item);
+  return true;
+}
+
+// Links usados nas notificações e alertas: "screen:x", "sinistro:id", "proposta:id", "cliente:cpf"
+function abrirLink(link) {
+  const [tipo, valor] = String(link || '').split(':');
+  fecharNotificacoes();
+  if (tipo === 'screen') { irPara(valor); return; }
+  if (tipo === 'sinistro') {
+    irPara('sinistros');
+    openSinistroModal(Number(valor));
+    return;
+  }
+  if (tipo === 'proposta') {
+    if (currentRole === 'emissao' || currentRole === 'gestor') {
+      irPara('emissao');
+      loadProposalQueue().then(() => selectProposal(Number(valor))).catch(() => {});
+    } else {
+      irPara('seguros');
+    }
+    return;
+  }
+  if (tipo === 'cliente') {
+    irPara('clientes');
+    const campo = document.getElementById('fichaCpf');
+    if (campo) campo.value = formatCpf(valor);
+    buscarFichaCliente();
+  }
+}
+
+// ── Notificações ──
+async function loadNotificacoes() {
+  const dados = await apiFetch('/notificacoes');
+  notifItens = dados.itens || [];
+  const contador = document.getElementById('notifCount');
+  const total = Number(dados.naoLidas) || 0;
+  if (contador) {
+    contador.textContent = total > 99 ? '99+' : String(total);
+    contador.hidden = total === 0;
+  }
+  const btn = document.getElementById('notifBtn');
+  if (btn) btn.setAttribute('aria-label', total ? `Notificações: ${total} não lida(s)` : 'Notificações');
+  renderNotificacoes();
+}
+
+function renderNotificacoes() {
+  const lista = document.getElementById('notifLista');
+  if (lista) {
+    lista.innerHTML = `<div class="notif-section-title">Atualizações</div>` + (notifItens.length
+      ? notifItens.map(n => `
+        <button type="button" class="notif-item ${n.read_at ? '' : 'nao-lida'}" onclick="clicarNotificacao(${n.id}, '${escapeAttribute(n.link || '')}')">
+          <div class="notif-item-title">${escapeHtml(n.title || '')}</div>
+          ${n.message ? `<div class="notif-item-msg">${escapeHtml(n.message)}</div>` : ''}
+          <div class="notif-item-time">${tempoRelativo(n.created_at)}</div>
+        </button>`).join('')
+      : '<p class="empty-hint">Nenhuma notificação por enquanto.</p>');
+  }
+  const blocoAlertas = document.getElementById('notifAlertas');
+  if (blocoAlertas) {
+    const urgentes = alertasAtuais.slice(0, 5);
+    blocoAlertas.innerHTML = urgentes.length ? `
+      <div class="notif-section-title">Prazos (${alertasAtuais.length})</div>
+      ${urgentes.map(a => `
+        <button type="button" class="notif-item" onclick="abrirLink('${escapeAttribute(a.link || '')}')">
+          <div class="notif-item-title">${a.nivel === 'alto' ? '🔴' : '🟡'} ${escapeHtml(a.titulo)}</div>
+          <div class="notif-item-msg">${escapeHtml(a.detalhe || '')}</div>
+        </button>`).join('')}` : '';
+  }
+}
+
+function toggleNotificacoes(event) {
+  if (event) event.stopPropagation();
+  const painel = document.getElementById('notifPanel');
+  const btn = document.getElementById('notifBtn');
+  if (!painel) return;
+  painel.hidden = !painel.hidden;
+  if (btn) btn.setAttribute('aria-expanded', String(!painel.hidden));
+  if (!painel.hidden) loadNotificacoes().catch(() => {});
+}
+
+function fecharNotificacoes() {
+  const painel = document.getElementById('notifPanel');
+  if (painel) painel.hidden = true;
+  const btn = document.getElementById('notifBtn');
+  if (btn) btn.setAttribute('aria-expanded', 'false');
+}
+
+document.addEventListener('click', event => {
+  const wrap = document.querySelector('.notif-wrap');
+  if (wrap && !wrap.contains(event.target)) fecharNotificacoes();
+});
+document.addEventListener('keydown', event => { if (event.key === 'Escape') fecharNotificacoes(); });
+
+async function clicarNotificacao(id, link) {
+  try { await apiFetch(`/notificacoes/${id}/lida`, { method: 'POST' }); } catch (e) { /* segue mesmo assim */ }
+  loadNotificacoes().catch(() => {});
+  if (link) abrirLink(link);
+}
+
+async function marcarTodasLidas() {
+  try {
+    await apiFetch('/notificacoes/lidas', { method: 'POST' });
+    await loadNotificacoes();
+  } catch (error) {
+    showErrorNotification(error.message || 'Não foi possível marcar as notificações.');
+  }
+}
+
+// ── Alertas de prazo ──
+async function loadAlertas() {
+  alertasAtuais = await apiFetch('/alertas') || [];
+  const card = document.getElementById('alertasCard');
+  const corpo = document.getElementById('alertasBody');
+  const resumo = document.getElementById('alertasResumo');
+  if (card && corpo) {
+    card.style.display = alertasAtuais.length ? '' : 'none';
+    const altos = alertasAtuais.filter(a => a.nivel === 'alto').length;
+    if (resumo) resumo.textContent = `${alertasAtuais.length} item(ns)${altos ? ` · ${altos} urgente(s)` : ''}`;
+    corpo.innerHTML = alertasAtuais.slice(0, 8).map(a => `
+      <button type="button" class="alerta-item ${a.nivel}" onclick="abrirLink('${escapeAttribute(a.link || '')}')">
+        <div>
+          <div class="alerta-titulo">${escapeHtml(a.titulo)}</div>
+          <div class="alerta-detalhe">${escapeHtml(a.detalhe || '')}</div>
+        </div>
+      </button>`).join('') + (alertasAtuais.length > 8 ? `<p class="empty-hint">e mais ${alertasAtuais.length - 8}…</p>` : '');
+  }
+  renderNotificacoes();
+}
+
+// ── Ficha do cliente ──
+async function buscarFichaCliente() {
+  const campo = document.getElementById('fichaCpf');
+  const destino = document.getElementById('fichaResultado');
+  if (!campo || !destino) return;
+  const cpf = onlyDigits(campo.value);
+  if (cpf.length !== 11) {
+    showErrorNotification('Digite os 11 números do CPF.');
+    return;
+  }
+  destino.innerHTML = '<p class="empty-hint">Carregando…</p>';
+  try {
+    const f = await apiFetch(`/clientes/${cpf}/ficha`);
+    destino.innerHTML = renderFicha(f);
+  } catch (error) {
+    destino.innerHTML = `<p class="empty-hint">${escapeHtml(error.message || 'Não foi possível abrir a ficha.')}</p>`;
+  }
+}
+
+function abrirFichaCliente(cpf) {
+  abrirLink(`cliente:${onlyDigits(cpf)}`);
+}
+
+function renderFicha(f) {
+  const bloco = (titulo, itens, linha) => `
+    <div class="card">
+      <div class="card-header"><div class="card-title">${titulo} (${itens.length})</div></div>
+      <div class="card-body">${itens.length ? itens.map(linha).join('') : '<p class="empty-hint">Nada por aqui.</p>'}</div>
+    </div>`;
+  const apolice = p => `
+    <div class="ficha-linha">
+      <div class="ficha-linha-topo"><strong>${escapeHtml(p.number || '-')}</strong><span class="badge ${getBadgeClass(p.status)}">${escapeHtml(p.status || '-')}</span></div>
+      <div class="ficha-sub">${escapeHtml(p.insurer || '-')} · ${escapeHtml(p.type || '-')} · vigência até ${escapeHtml(p.end || '-')}</div>
+    </div>`;
+  const proposta = p => `
+    <div class="ficha-linha">
+      <div class="ficha-linha-topo"><strong>${escapeHtml(p.insurer || '-')} · ${escapeHtml(p.type || '-')}</strong><span class="badge ${getBadgeClass(p.status)}">${escapeHtml(p.status || '-')}</span></div>
+      <div class="ficha-sub">Criada em ${escapeHtml(p.createdAt || '-')} · vendedor: ${escapeHtml(p.sellerName || p.seller || '-')}</div>
+    </div>`;
+  const sinistro = s => `
+    <div class="ficha-linha" style="cursor:pointer;" onclick="abrirLink('sinistro:${Number(s.id)}')">
+      <div class="ficha-linha-topo"><strong>${escapeHtml(s.protocol || '-')}</strong><span class="badge ${getStatusBadgeClass(s.status)}">${escapeHtml(s.status || '-')}</span></div>
+      <div class="ficha-sub">${escapeHtml(s.type || '-')} · aberto em ${escapeHtml(s.openedAt || '-')}</div>
+    </div>`;
+  const evento = e => `
+    <div class="ficha-linha">
+      <div><strong>${escapeHtml(e.evento || '')}</strong></div>
+      <div class="ficha-sub">${escapeHtml(e.origem || '')} · ${escapeHtml(e.ator || '')} · ${escapeHtml(formatDateTime(e.data))}</div>
+    </div>`;
+  const r = f.resumo || {};
+  return `
+    <div class="card">
+      <div class="card-body">
+        <div class="ficha-topo">
+          <span class="ficha-nome">${escapeHtml(f.nome || 'Cliente')}</span>
+          <span class="ficha-meta">CPF ${escapeHtml(f.cpf || '')}${f.telefone ? ` · ${escapeHtml(f.telefone)}` : ''}</span>
+        </div>
+        <div class="indicadores-grid" style="margin-top:16px;">
+          <div class="indicador"><div class="indicador-label">Apólices ativas</div><div class="indicador-valor">${Number(r.apolicesAtivas) || 0}</div></div>
+          <div class="indicador"><div class="indicador-label">Propostas abertas</div><div class="indicador-valor">${Number(r.propostasAbertas) || 0}</div></div>
+          <div class="indicador"><div class="indicador-label">Sinistros ativos</div><div class="indicador-valor">${Number(r.sinistrosAtivos) || 0}</div></div>
+        </div>
+      </div>
+    </div>
+    <div class="ficha-grid">
+      ${bloco('Apólices', f.apolices || [], apolice)}
+      ${currentRole !== 'sinistro' ? bloco('Propostas', f.propostas || [], proposta) : ''}
+      ${currentRole !== 'emissao' ? bloco('Sinistros', f.sinistros || [], sinistro) : ''}
+      ${bloco('Histórico recente', f.historico || [], evento)}
+    </div>`;
+}
+
+// ── Aviso de duplicidade nos formulários de criação ──
+const CAMPOS_CPF_DUPLICIDADE = new Set(['nsCpf', 'saleCpf', 'renewSaleCpf', 'vClaimCpf', 'claimSeguradoCpf']);
+const duplicidadeTimers = {};
+
+document.addEventListener('input', event => {
+  const el = event.target;
+  if (!el || !CAMPOS_CPF_DUPLICIDADE.has(el.id)) return;
+  clearTimeout(duplicidadeTimers[el.id]);
+  duplicidadeTimers[el.id] = setTimeout(() => verificarDuplicidade(el), 400);
+});
+
+async function verificarDuplicidade(el) {
+  let aviso = document.getElementById(`${el.id}DupAviso`);
+  const cpf = onlyDigits(el.value);
+  if (cpf.length !== 11) {
+    if (aviso) aviso.remove();
+    return;
+  }
+  try {
+    const dados = await apiFetch(`/clientes/${cpf}/abertos`);
+    const props = dados.propostas || [];
+    const sins = dados.sinistros || [];
+    if (!props.length && !sins.length) {
+      if (aviso) aviso.remove();
+      return;
+    }
+    if (!aviso) {
+      aviso = document.createElement('div');
+      aviso.id = `${el.id}DupAviso`;
+      aviso.className = 'dup-aviso';
+      aviso.setAttribute('role', 'status');
+      el.insertAdjacentElement('afterend', aviso);
+    }
+    const partes = [];
+    if (props.length) partes.push(`${props.length} proposta(s) em aberto (${props.map(p => escapeHtml(p.status)).join(', ')})`);
+    if (sins.length) partes.push(`${sins.length} sinistro(s) ativo(s) (${sins.map(s => escapeHtml(s.protocol || s.status)).join(', ')})`);
+    aviso.innerHTML = `⚠️ Este CPF já tem ${partes.join(' e ')}. Confira antes de criar outro. <button type="button" class="link-btn" onclick="abrirFichaCliente('${cpf}')">Ver ficha</button>`;
+  } catch (error) {
+    if (aviso) aviso.remove();
+  }
+}
+
+// ── Remover anexo ──
+function podeRemoverAnexo(sinistro) {
+  if (!sinistro || sinistro.isFinalizado) return false;
+  const status = String(sinistro.status || '');
+  if (currentRole === 'vendedor') return ['Rascunho', 'Aguardando documentos'].includes(status);
+  if (currentRole === 'sinistro') return !['Rascunho', 'Aguardando agente'].includes(status);
+  return currentRole === 'gestor';
+}
+
+async function removerAnexo(anexoId, nome) {
+  if (!currentSinistroId) return;
+  if (!confirm(`Remover o anexo "${nome}"? Esta ação não pode ser desfeita.`)) return;
+  try {
+    await apiFetch(`/sinistros/${currentSinistroId}/attachments/${anexoId}`, { method: 'DELETE' });
+    showSuccessNotification('Anexo removido.');
+    await openSinistroModal(currentSinistroId);
+  } catch (error) {
+    showErrorNotification(error.message || 'Não foi possível remover o anexo.');
+  }
+}
+
+// ── Troca da própria senha ──
+function openSenhaModal() {
+  ['senhaAtual', 'senhaNova', 'senhaConfirma'].forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });
+  const modal = document.getElementById('senhaModal');
+  if (modal) modal.style.display = 'flex';
+  document.getElementById('senhaAtual')?.focus();
+}
+
+function closeSenhaModal() {
+  const modal = document.getElementById('senhaModal');
+  if (modal) modal.style.display = 'none';
+}
+
+async function trocarMinhaSenha(event) {
+  event.preventDefault();
+  const atual = document.getElementById('senhaAtual').value;
+  const nova = document.getElementById('senhaNova').value;
+  const confirma = document.getElementById('senhaConfirma').value;
+  if (nova !== confirma) {
+    showErrorNotification('A nova senha e a confirmação não são iguais.');
+    return;
+  }
+  try {
+    await apiFetch('/me/senha', { method: 'POST', body: JSON.stringify({ current: atual, new: nova }) });
+    closeSenhaModal();
+    showSuccessNotification('Senha alterada.');
+  } catch (error) {
+    showErrorNotification(error.message || 'Não foi possível trocar a senha.');
+  }
+}
+
+// ── Usuários (gestor) ──
+const NOMES_PERFIL = { vendedor: 'Vendedor', emissao: 'Emissão', sinistro: 'Sinistro', gestor: 'Gestor' };
+let usuariosCache = [];
+let usuarioEditandoId = null;
+
+async function loadUsuarios() {
+  if (currentRole !== 'gestor') return;
+  usuariosCache = await apiFetch('/usuarios') || [];
+  const corpo = document.querySelector('#usuariosTable tbody');
+  if (!corpo) return;
+  corpo.innerHTML = usuariosCache.map(u => `
+    <tr>
+      <td>${escapeHtml(u.name)}</td>
+      <td>${escapeHtml(u.username)}</td>
+      <td>${escapeHtml(NOMES_PERFIL[u.role] || u.role)}</td>
+      <td><span class="badge ${u.active ? 'green' : 'gray'}">${u.active ? 'Ativo' : 'Desativado'}</span></td>
+      <td style="white-space:nowrap;">
+        <button class="btn secondary" style="padding:4px 10px;font-size:12px;" onclick="abrirUsuarioModal(${u.id})">Editar</button>
+        <button class="btn secondary" style="padding:4px 10px;font-size:12px;" onclick="alternarUsuarioAtivo(${u.id})">${u.active ? 'Desativar' : 'Reativar'}</button>
+      </td>
+    </tr>`).join('') || '<tr><td colspan="5" class="empty-hint">Nenhum usuário.</td></tr>';
+}
+
+async function criarUsuario(event) {
+  event.preventDefault();
+  const payload = {
+    name: document.getElementById('nuNome').value.trim(),
+    username: document.getElementById('nuUsername').value.trim().toLowerCase(),
+    role: document.getElementById('nuPerfil').value,
+    password: document.getElementById('nuSenha').value
+  };
+  try {
+    await apiFetch('/usuarios', { method: 'POST', body: JSON.stringify(payload) });
+    document.getElementById('novoUsuarioForm').reset();
+    showSuccessNotification(`Usuário ${payload.username} cadastrado.`);
+    await loadUsuarios();
+    await loadVendedores();
+  } catch (error) {
+    showErrorNotification(error.message || 'Não foi possível cadastrar o usuário.');
+  }
+}
+
+function abrirUsuarioModal(id) {
+  const u = usuariosCache.find(x => x.id === id);
+  if (!u) return;
+  usuarioEditandoId = id;
+  document.getElementById('usuarioModalTitulo').textContent = `Editar ${u.name}`;
+  document.getElementById('euNome').value = u.name;
+  document.getElementById('euPerfil').value = u.role;
+  document.getElementById('euSenha').value = '';
+  document.getElementById('usuarioModal').style.display = 'flex';
+}
+
+function closeUsuarioModal() {
+  usuarioEditandoId = null;
+  document.getElementById('usuarioModal').style.display = 'none';
+}
+
+async function salvarUsuario() {
+  if (!usuarioEditandoId) return;
+  try {
+    await apiFetch(`/usuarios/${usuarioEditandoId}`, {
+      method: 'PUT',
+      body: JSON.stringify({ name: document.getElementById('euNome').value.trim(), role: document.getElementById('euPerfil').value })
+    });
+    showSuccessNotification('Usuário atualizado.');
+    closeUsuarioModal();
+    await loadUsuarios();
+    await loadVendedores();
+  } catch (error) {
+    showErrorNotification(error.message || 'Não foi possível salvar.');
+  }
+}
+
+async function redefinirSenhaUsuario() {
+  if (!usuarioEditandoId) return;
+  const senha = document.getElementById('euSenha').value;
+  if (!senha) {
+    showErrorNotification('Digite a nova senha.');
+    return;
+  }
+  try {
+    await apiFetch(`/usuarios/${usuarioEditandoId}/senha`, { method: 'POST', body: JSON.stringify({ password: senha }) });
+    document.getElementById('euSenha').value = '';
+    showSuccessNotification('Senha redefinida. Avise a pessoa da nova senha.');
+  } catch (error) {
+    showErrorNotification(error.message || 'Não foi possível redefinir a senha.');
+  }
+}
+
+async function alternarUsuarioAtivo(id) {
+  const u = usuariosCache.find(x => x.id === id);
+  if (!u) return;
+  if (u.active && !confirm(`Desativar ${u.name}? A pessoa não vai mais conseguir entrar no sistema.`)) return;
+  try {
+    await apiFetch(`/usuarios/${id}`, { method: 'PUT', body: JSON.stringify({ active: !u.active }) });
+    showSuccessNotification(u.active ? 'Usuário desativado.' : 'Usuário reativado.');
+    await loadUsuarios();
+    await loadVendedores();
+  } catch (error) {
+    showErrorNotification(error.message || 'Não foi possível alterar a situação do usuário.');
+  }
+}
+
+// ── Indicadores do gestor ──
+function formatarHoras(h) {
+  if (h === null || h === undefined) return '—';
+  if (h < 1) return `${Math.round(h * 60)} min`;
+  if (h < 48) return `${h.toFixed(1).replace('.', ',')} h`;
+  return `${(h / 24).toFixed(1).replace('.', ',')} dias`;
+}
+
+function formatarPct(v) {
+  return v === null || v === undefined ? '—' : `${String(v).replace('.', ',')}%`;
+}
+
+async function loadIndicadoresGestor() {
+  const card = document.getElementById('indicadoresCard');
+  if (currentRole !== 'gestor') {
+    if (card) card.style.display = 'none';
+    return;
+  }
+  const d = await apiFetch('/gestor/indicadores');
+  const corpo = document.getElementById('indicadoresBody');
+  if (!card || !corpo) return;
+  card.style.display = '';
+  const motivos = (d.emissao.motivos || []).slice(0, 3)
+    .map(m => `${escapeHtml(m.motivo)} (${Number(m.total)})`).join(', ') || 'nenhuma devolução';
+  corpo.innerHTML = `
+    <div class="indicadores-grid">
+      <div class="indicador"><div class="indicador-label">Tempo médio na emissão</div><div class="indicador-valor">${formatarHoras(d.emissao.tempoMedioHoras)}</div><div class="indicador-sub">do envio até a apólice emitida</div></div>
+      <div class="indicador"><div class="indicador-label">Taxa de devolução</div><div class="indicador-valor">${formatarPct(d.emissao.taxaDevolucao)}</div><div class="indicador-sub">${Number(d.emissao.devolvidas)} de ${Number(d.emissao.enviadas)} propostas · ${motivos}</div></div>
+      <div class="indicador"><div class="indicador-label">Sinistro: tempo para assumir</div><div class="indicador-valor">${formatarHoras(d.sinistros.tempoMedioParaAssumirHoras)}</div><div class="indicador-sub">e ${formatarHoras(d.sinistros.tempoMedioParaComunicarHoras)} até comunicar</div></div>
+      <div class="indicador"><div class="indicador-label">Conversão de indicações</div><div class="indicador-valor">${formatarPct(d.indicacoes.taxaConversao)}</div><div class="indicador-sub">${Number(d.indicacoes.fechadas)} fechadas · ${Number(d.indicacoes.naoFechadas)} não fechadas</div></div>
+    </div>
+    <div class="table-wrap" style="margin-top:16px;">
+      <table>
+        <thead><tr><th>Vendedor</th><th>Propostas emitidas</th><th>Devolvidas</th><th>Indicações fechadas</th><th>Indicações em aberto</th></tr></thead>
+        <tbody>${(d.porVendedor || []).map(v => `
+          <tr><td>${escapeHtml(v.nome)}</td><td>${Number(v.propostasEmitidas)}</td><td>${Number(v.propostasDevolvidas)}</td><td>${Number(v.indicacoesFechadas)}</td><td>${Number(v.indicacoesAbertas)}</td></tr>`).join('')}
+        </tbody>
+      </table>
+    </div>`;
+}
