@@ -354,6 +354,21 @@ def init_db():
             read_at TEXT
         );
         CREATE INDEX IF NOT EXISTS idx_notifications_recipient ON notifications(recipient, read_at);
+        CREATE TABLE IF NOT EXISTS installments (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            policy_id INTEGER NOT NULL,
+            numero INTEGER,
+            total INTEGER,
+            vencimento TEXT,
+            valor REAL,
+            status TEXT DEFAULT 'Pendente',
+            pagoEm TEXT,
+            pagoPor TEXT,
+            avisoVencendo INTEGER DEFAULT 0,
+            avisoAtraso INTEGER DEFAULT 0,
+            FOREIGN KEY(policy_id) REFERENCES policies(id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_installments_policy ON installments(policy_id);
     """)
 
     existing_sinistro_columns = {row[1] for row in c.execute("PRAGMA table_info(sinistros)").fetchall()}
@@ -401,6 +416,7 @@ def init_db():
         'end': "TEXT",
         'pdfFilename': "TEXT",
         'pdfOriginalName': "TEXT",
+        'phone': "TEXT",
     }
     for column, definition in proposal_columns.items():
         if column not in existing_proposal_columns:
@@ -978,6 +994,7 @@ def api_propostas_post():
         first_due = str(request.form.get('firstDueDate', '')).strip()
         start = str(request.form.get('start', '')).strip()
         end = str(request.form.get('end', '')).strip()
+        phone = str(request.form.get('phone', '')).strip()
         pdf_file = request.files.get('pdf')
     else:
         data = request.json or {}
@@ -989,11 +1006,12 @@ def api_propostas_post():
         first_due = str(data.get('firstDueDate', '')).strip()
         start = str(data.get('start', '')).strip()
         end = str(data.get('end', '')).strip()
+        phone = str(data.get('phone', '')).strip()
         pdf_file = None
 
     if not client or not cpf or not insurer or not ptype:
         return jsonify(message='Informe cliente, CPF, seguradora e tipo de seguro.'), 400
-    err = cpf_error(cpf)
+    err = cpf_error(cpf) or phone_error(phone, required=False)
     if err:
         return jsonify(message=err), 400
     if start and not end:
@@ -1011,9 +1029,9 @@ def api_propostas_post():
     created_at = datetime.now(timezone.utc).strftime('%Y-%m-%d')
 
     lid = db_run(
-        """INSERT INTO proposals (policyNumber,client,cpf,insurer,type,seller,status,createdAt,notes,firstDueDate,start,end,pdfFilename,pdfOriginalName)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-        (policy_number, client, cpf, insurer, ptype, u['username'], 'Em elaboração', created_at, notes, first_due or None, start or None, end or None, pdf_filename, pdf_original)
+        """INSERT INTO proposals (policyNumber,client,cpf,insurer,type,seller,status,createdAt,notes,firstDueDate,start,end,pdfFilename,pdfOriginalName,phone)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        (policy_number, client, cpf, insurer, ptype, u['username'], 'Em elaboração', created_at, notes, first_due or None, start or None, end or None, pdf_filename, pdf_original, phone or None)
     )
     log_proposal_history(lid, 'Proposta criada', u['name'])
     prop = db_get("SELECT * FROM proposals WHERE id=?", (lid,))
@@ -1129,22 +1147,39 @@ def api_proposta_emit(pid):
     if existing:
         return jsonify(message='Número da apólice já existe no cadastro. Escolha outro número para a emissão.'), 400
 
+    # Parcelas (opcional): prêmio total, quantidade e 1º vencimento
+    plano = None
+    premio_txt = str(request.form.get('premio', '') or '').strip()
+    qtd_txt = str(request.form.get('parcelas', '') or '').strip()
+    if premio_txt or qtd_txt:
+        plano, erro_plano = validar_plano_parcelas(
+            premio_txt, qtd_txt, request.form.get('primeiroVencimento') or prop.get('firstDueDate'))
+        if erro_plano:
+            return jsonify(message=erro_plano), 400
+
     try:
         pdf_filename, pdf_original = save_pdf_upload(pdf_file, POLICIES_UPLOAD, f'pol{pid}')
     except ValueError as e:
         return jsonify(message=str(e)), 400
 
-    start = datetime.now(timezone.utc).strftime('%Y-%m-%d')
-    end = (datetime.now(timezone.utc) + timedelta(days=365)).strftime('%Y-%m-%d')
+    # Vigência: usa a informada na proposta; sem ela, 1 ano a partir de hoje
+    hoje = datetime.now(timezone.utc).strftime('%Y-%m-%d')
+    start = prop.get('start') if parse_data(prop.get('start')) else hoje
+    end = prop.get('end') if parse_data(prop.get('end')) else add_one_year(start)
 
-    db_run(
-        """INSERT INTO policies (number,client,cpf,insurer,type,start,end,premium,status,seller,pdfFilename,pdfOriginalName)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
-        (policy_number, prop['client'], prop.get('cpf'), prop['insurer'], prop['type'], start, end, 0, 'Emitida', prop['seller'], pdf_filename, pdf_original)
+    policy_id = db_run(
+        """INSERT INTO policies (number,client,cpf,insurer,type,start,end,premium,status,seller,phone,pdfFilename,pdfOriginalName)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        (policy_number, prop['client'], prop.get('cpf'), prop['insurer'], prop['type'], start, end,
+         plano['premio'] if plano else 0, 'Emitida', prop['seller'], prop.get('phone'), pdf_filename, pdf_original)
     )
+    if plano:
+        gerar_parcelas(policy_id, plano)
 
     db_run("UPDATE proposals SET status=?, policyNumber=? WHERE id=?", ('Emitida', policy_number, pid))
     log_proposal_history(pid, f'Apólice {policy_number} anexada — status Emitida', u['name'])
+    if plano:
+        log_proposal_history(pid, f"Parcelamento registrado: {plano['quantidade']}x de {formatar_reais(plano['premio'] / plano['quantidade'])}", u['name'])
     notificar(prop['seller'], 'proposta', f"Apólice emitida: {prop['client']}",
               f"Apólice {policy_number} ({prop['insurer']}) emitida por {u['name']}.", 'screen:apolice', ator=u['username'])
     updated = db_get("SELECT * FROM proposals WHERE id=?", (pid,))
@@ -1274,6 +1309,18 @@ def api_apolices():
     elif u['role'] == 'sinistro':
         if not search:
             rows = []
+    if rows and u['role'] in ('vendedor', 'emissao', 'gestor'):
+        hoje = datetime.now(timezone.utc).strftime('%Y-%m-%d')
+        ids = [r['id'] for r in rows]
+        marcas = ','.join('?' * len(ids))
+        contagem = {c['policy_id']: c for c in db_all(
+            f"""SELECT policy_id, COUNT(*) AS total,
+                      SUM(CASE WHEN status='Paga' THEN 1 ELSE 0 END) AS pagas,
+                      SUM(CASE WHEN status!='Paga' AND vencimento < ? THEN 1 ELSE 0 END) AS atrasadas
+               FROM installments WHERE policy_id IN ({marcas}) GROUP BY policy_id""", [hoje] + ids)}
+        for r in rows:
+            c = contagem.get(r['id'])
+            r['parcelas'] = {'total': c['total'], 'pagas': c['pagas'] or 0, 'atrasadas': c['atrasadas'] or 0} if c else None
     return jsonify(rows)
 
 
@@ -2198,6 +2245,10 @@ def api_finalizar_sinistro(sid):
 @auth_required
 def api_notificacoes():
     u = g.user
+    try:
+        verificar_parcelas_para_avisos()
+    except Exception as exc:  # aviso de parcela nunca pode derrubar o sininho
+        print(f"[WARN] verificação de parcelas falhou: {exc}")
     itens = db_all(
         "SELECT * FROM notifications WHERE recipient=? ORDER BY id DESC LIMIT 30",
         (u['username'],)
@@ -2324,6 +2375,26 @@ def calcular_alertas(user):
             add('alto', 'sinistro', f"Agente aguarda documentos: {s['client']}",
                 f"Pendência: {s.get('motivoPendencia') or '-'}", f"sinistro:{s['id']}", s.get('seller'))
 
+    # Parcelas: vendedor vê as dele (atrasadas e vencendo); gestor vê todas as atrasadas
+    if role in ('vendedor', 'gestor'):
+        linhas = db_all(
+            """SELECT i.*, p.number, p.client, p.seller, p.id AS pid FROM installments i
+               JOIN policies p ON p.id = i.policy_id WHERE i.status='Pendente' ORDER BY i.vencimento"""
+        )
+        if role == 'vendedor':
+            linhas = [i for i in linhas if i.get('seller') == user['username']]
+        for i in linhas:
+            situacao = situacao_parcela(i, hoje)
+            venc = parse_data(i.get('vencimento'))
+            rotulo = f"Parcela {i['numero']}/{i['total']} de {formatar_reais(i['valor'])}"
+            if situacao == 'atrasada':
+                add('alto', 'parcela', f"Parcela atrasada há {(hoje - venc.date()).days} dia(s): {i['client']}",
+                    f"{rotulo} · apólice {i['number']} · venceu em {venc.strftime('%d/%m/%Y')}", f"parcelas:{i['pid']}", i.get('seller'))
+            elif situacao == 'vencendo' and role == 'vendedor':
+                dias = (venc.date() - hoje).days
+                add('medio', 'parcela', f"Parcela vence {'hoje' if dias == 0 else f'em {dias} dia(s)'}: {i['client']}",
+                    f"{rotulo} · apólice {i['number']} · {venc.strftime('%d/%m/%Y')}", f"parcelas:{i['pid']}", i.get('seller'))
+
     # Indicações novas sem contato
     if role in ('vendedor', 'gestor'):
         leads = db_all("SELECT * FROM leads WHERE status='Novo'")
@@ -2387,7 +2458,15 @@ def api_ficha_cliente(cpf):
         return jsonify(message='Nenhum registro encontrado para este CPF.'), 404
 
     nome = next((r.get('client') for r in apolices + propostas + sinistros if r.get('client')), '')
-    telefone = next((p.get('phone') for p in apolices if p.get('phone')), '')
+    telefone = next((p.get('phone') for p in apolices + propostas if p.get('phone')), '')
+    if u['role'] in ('vendedor', 'emissao', 'gestor'):
+        for p in apolices:
+            parcelas = parcelas_da_apolice(p['id'])
+            if parcelas:
+                r = resumo_parcelas(parcelas)
+                p['parcelas'] = {k: r[k] for k in ('total', 'pagas', 'atrasadas')}
+                p['parcelas']['proxima'] = ({'numero': r['proxima']['numero'], 'vencimento': r['proxima']['vencimento'],
+                                             'valor': r['proxima']['valor']} if r['proxima'] else None)
     eventos = []
     for p in propostas:
         for h in db_all("SELECT * FROM proposal_history WHERE proposal_id=? ORDER BY id", (p['id'],)):
@@ -2432,6 +2511,289 @@ def api_cliente_abertos(cpf):
 def formatar_cpf(digits):
     d = only_digits(digits)
     return f"{d[:3]}.{d[3:6]}.{d[6:9]}-{d[9:]}" if len(d) == 11 else d
+
+
+# ─────────────────────────────────────────────
+# Parcelas das apólices
+# ─────────────────────────────────────────────
+MAX_PARCELAS = 12
+PRAZO_PARCELA_DIAS = 5           # alerta de parcela que vence em até 5 dias
+AVISO_PARCELA_DIAS = 3           # notificação no sininho 3 dias antes
+
+
+def formatar_reais(valor):
+    texto = f"{float(valor or 0):,.2f}"
+    return 'R$ ' + texto.replace(',', 'X').replace('.', ',').replace('X', '.')
+
+
+def ler_valor_reais(texto):
+    """Aceita '1.250,50', '1250,50', '1250.50' ou número. Retorna float ou None."""
+    if isinstance(texto, (int, float)):
+        return float(texto)
+    t = str(texto or '').strip().replace('R$', '').replace(' ', '')
+    if not t:
+        return None
+    if ',' in t:
+        t = t.replace('.', '').replace(',', '.')
+    try:
+        return float(t)
+    except ValueError:
+        return None
+
+
+def somar_meses(data, meses):
+    """Mesmo dia nos meses seguintes; se o mês não tem o dia (31/02), usa o último dia."""
+    mes = data.month - 1 + meses
+    ano = data.year + mes // 12
+    mes = mes % 12 + 1
+    for dia in (data.day, 30, 29, 28):
+        try:
+            return data.replace(year=ano, month=mes, day=dia)
+        except ValueError:
+            continue
+    return data
+
+
+def validar_plano_parcelas(premio, quantidade, primeiro_vencimento):
+    """Retorna (plano, erro). plano = {'premio', 'quantidade', 'primeiro'}."""
+    valor = ler_valor_reais(premio)
+    if valor is None or valor <= 0:
+        return None, 'Informe o valor total do prêmio (ex.: 1.250,00).'
+    if valor > 10_000_000:
+        return None, 'Valor do prêmio muito alto. Confira o número digitado.'
+    try:
+        qtd = int(str(quantidade or '').strip())
+    except ValueError:
+        return None, 'Informe a quantidade de parcelas.'
+    if not 1 <= qtd <= MAX_PARCELAS:
+        return None, f'A quantidade de parcelas deve ser de 1 a {MAX_PARCELAS}.'
+    primeiro = parse_data(primeiro_vencimento)
+    if not primeiro:
+        return None, 'Informe a data de vencimento da 1ª parcela.'
+    return {'premio': round(valor, 2), 'quantidade': qtd, 'primeiro': primeiro.date()}, None
+
+
+def gerar_parcelas(policy_id, plano):
+    """Cria as parcelas mensais. A última absorve a diferença de centavos."""
+    qtd = plano['quantidade']
+    base = round(plano['premio'] / qtd, 2)
+    for n in range(1, qtd + 1):
+        valor = base if n < qtd else round(plano['premio'] - base * (qtd - 1), 2)
+        vencimento = somar_meses(plano['primeiro'], n - 1).strftime('%Y-%m-%d')
+        db_run(
+            "INSERT INTO installments (policy_id,numero,total,vencimento,valor,status) VALUES (?,?,?,?,?,?)",
+            (policy_id, n, qtd, vencimento, valor, 'Pendente')
+        )
+    db_run("UPDATE policies SET premium=? WHERE id=?", (plano['premio'], policy_id))
+
+
+def situacao_parcela(parcela, hoje=None):
+    """'paga', 'atrasada', 'vencendo' (até PRAZO_PARCELA_DIAS) ou 'em_dia'."""
+    if parcela.get('status') == 'Paga':
+        return 'paga'
+    venc = parse_data(parcela.get('vencimento'))
+    if not venc:
+        return 'em_dia'
+    dias = (venc.date() - (hoje or datetime.now(timezone.utc).date())).days
+    if dias < 0:
+        return 'atrasada'
+    if dias <= PRAZO_PARCELA_DIAS:
+        return 'vencendo'
+    return 'em_dia'
+
+
+def resumo_parcelas(parcelas):
+    hoje = datetime.now(timezone.utc).date()
+    pendentes = [p for p in parcelas if p.get('status') != 'Paga']
+    proxima = min(pendentes, key=lambda p: str(p.get('vencimento') or '')) if pendentes else None
+    return {
+        'total': len(parcelas),
+        'pagas': len(parcelas) - len(pendentes),
+        'atrasadas': sum(1 for p in pendentes if situacao_parcela(p, hoje) == 'atrasada'),
+        'valorPago': round(sum(float(p.get('valor') or 0) for p in parcelas if p.get('status') == 'Paga'), 2),
+        'valorPendente': round(sum(float(p.get('valor') or 0) for p in pendentes), 2),
+        'proxima': proxima,
+    }
+
+
+def pode_ver_parcelas(user, policy):
+    return user['role'] in ('vendedor', 'emissao', 'gestor') and is_allowed_policy_access(user, policy)
+
+
+def parcelas_da_apolice(policy_id):
+    hoje = datetime.now(timezone.utc).date()
+    parcelas = db_all("SELECT * FROM installments WHERE policy_id=? ORDER BY numero", (policy_id,))
+    for p in parcelas:
+        p['situacao'] = situacao_parcela(p, hoje)
+    return parcelas
+
+
+@app.get('/api/apolices/<int:pid>/parcelas')
+@auth_required
+def api_parcelas(pid):
+    u = g.user
+    policy = db_get("SELECT * FROM policies WHERE id=?", (pid,))
+    if not policy:
+        return jsonify(message='Apólice não encontrada.'), 404
+    if not pode_ver_parcelas(u, policy):
+        return jsonify(message='Acesso negado.'), 403
+    parcelas = parcelas_da_apolice(pid)
+    publica = {k: policy.get(k) for k in ('id', 'number', 'client', 'cpf', 'phone', 'insurer', 'type', 'premium', 'seller')}
+    return jsonify(apolice=publica, parcelas=parcelas, resumo=resumo_parcelas(parcelas))
+
+
+@app.post('/api/apolices/<int:pid>/parcelas')
+@auth_required
+def api_definir_parcelas(pid):
+    """Cria (ou refaz, se nenhuma foi paga) o parcelamento de uma apólice."""
+    u = g.user
+    policy = db_get("SELECT * FROM policies WHERE id=?", (pid,))
+    if not policy:
+        return jsonify(message='Apólice não encontrada.'), 404
+    if not pode_ver_parcelas(u, policy):
+        return jsonify(message='Acesso negado.'), 403
+    if db_get("SELECT id FROM installments WHERE policy_id=? AND status='Paga' LIMIT 1", (pid,)):
+        return jsonify(message='Já existe parcela paga. Para não perder o histórico, o parcelamento não pode ser refeito.'), 400
+
+    data = request.json or {}
+    plano, erro = validar_plano_parcelas(data.get('premio'), data.get('quantidade'), data.get('primeiroVencimento'))
+    if erro:
+        return jsonify(message=erro), 400
+    db_run("DELETE FROM installments WHERE policy_id=?", (pid,))
+    gerar_parcelas(pid, plano)
+    print(f"[INFO] Parcelamento da apólice {policy['number']}: {plano['quantidade']}x por {u['username']}")
+    parcelas = parcelas_da_apolice(pid)
+    return jsonify(parcelas=parcelas, resumo=resumo_parcelas(parcelas)), 201
+
+
+@app.post('/api/parcelas/<int:iid>/pagamento')
+@auth_required
+def api_pagamento_parcela(iid):
+    """Marca a parcela como paga ou desfaz (paga=false)."""
+    u = g.user
+    parcela = db_get("SELECT * FROM installments WHERE id=?", (iid,))
+    if not parcela:
+        return jsonify(message='Parcela não encontrada.'), 404
+    policy = db_get("SELECT * FROM policies WHERE id=?", (parcela['policy_id'],))
+    if not policy or not pode_ver_parcelas(u, policy):
+        return jsonify(message='Acesso negado.'), 403
+
+    paga = (request.json or {}).get('paga', True) is not False
+    if paga:
+        db_run("UPDATE installments SET status='Paga', pagoEm=?, pagoPor=? WHERE id=?", (agora_utc(), u['name'], iid))
+    else:
+        db_run("UPDATE installments SET status='Pendente', pagoEm=NULL, pagoPor=NULL, avisoAtraso=0, avisoVencendo=0 WHERE id=?", (iid,))
+    parcelas = parcelas_da_apolice(policy['id'])
+    return jsonify(parcelas=parcelas, resumo=resumo_parcelas(parcelas))
+
+
+# ─────────────────────────────────────────────
+# Busca global (campo no topo)
+# ─────────────────────────────────────────────
+LIMITE_BUSCA = 6
+
+
+def _normalizar_codigo(texto):
+    """Placa/protocolo sem traço e espaço, em maiúsculas: 'ixy-2b26' -> 'IXY2B26'."""
+    return ''.join(ch for ch in str(texto or '').upper() if ch.isalnum())
+
+
+@app.get('/api/busca')
+@auth_required
+def api_busca_global():
+    u = g.user
+    role = u['role']
+    termo = str(request.args.get('q', '')).strip()
+    vazio = dict(clientes=[], apolices=[], propostas=[], sinistros=[])
+    if len(termo) < 2:
+        return jsonify(vazio)
+    termo_min = termo.lower()
+    digitos = only_digits(termo)
+    codigo = _normalizar_codigo(termo)
+
+    def nome_bate(r):
+        return termo_min in str(r.get('client') or '').lower()
+
+    def cpf_bate(r):
+        return len(digitos) >= 3 and digitos in only_digits(r.get('cpf'))
+
+    apolices = filter_policies_for_user(u, db_all("SELECT * FROM policies ORDER BY id DESC LIMIT 2000"))
+    propostas = []
+    if role in ('vendedor', 'emissao', 'gestor'):
+        propostas = db_all("SELECT * FROM proposals ORDER BY id DESC LIMIT 2000")
+        if role == 'vendedor':
+            propostas = [p for p in propostas if p.get('seller') == u['username']]
+    sinistros = []
+    if role in ('vendedor', 'sinistro', 'gestor'):
+        sinistros = filter_sinistros_for_user(u, db_all("SELECT * FROM sinistros ORDER BY id DESC LIMIT 2000"))
+
+    # Clientes: um por CPF, a partir de tudo que o perfil enxerga
+    clientes = {}
+    for r in apolices + propostas + sinistros:
+        cpf = only_digits(r.get('cpf'))
+        if len(cpf) == 11 and cpf not in clientes and (nome_bate(r) or cpf_bate(r)):
+            clientes[cpf] = {'cpf': formatar_cpf(cpf), 'nome': r.get('client') or ''}
+
+    res_apolices = [
+        {'id': p['id'], 'number': p.get('number'), 'client': p.get('client'), 'cpf': p.get('cpf'), 'insurer': p.get('insurer'), 'status': p.get('status')}
+        for p in apolices
+        if termo_min in str(p.get('number') or '').lower() or nome_bate(p) or cpf_bate(p)
+    ]
+    res_propostas = [
+        {'id': p['id'], 'client': p.get('client'), 'insurer': p.get('insurer'), 'type': p.get('type'), 'status': p.get('status')}
+        for p in propostas
+        if p.get('status') != 'Emitida' and (nome_bate(p) or cpf_bate(p))
+    ]
+    res_sinistros = [
+        {'id': s['id'], 'protocol': s.get('protocol'), 'client': s.get('client'), 'placa': s.get('veiculoPlaca'), 'status': s.get('status')}
+        for s in sinistros
+        if nome_bate(s) or cpf_bate(s) or (len(codigo) >= 3 and (
+            codigo in _normalizar_codigo(s.get('veiculoPlaca')) or codigo in _normalizar_codigo(s.get('protocol'))
+            or codigo in _normalizar_codigo(s.get('numeroSinistro'))))
+    ]
+    return jsonify(
+        clientes=list(clientes.values())[:LIMITE_BUSCA],
+        apolices=res_apolices[:LIMITE_BUSCA],
+        propostas=res_propostas[:LIMITE_BUSCA],
+        sinistros=res_sinistros[:LIMITE_BUSCA],
+    )
+
+
+_ultima_verificacao_parcelas = {'em': None}
+
+
+def verificar_parcelas_para_avisos():
+    """Gera, uma vez por parcela, o aviso de 'vence em breve' e o de 'atrasada'.
+
+    Roda junto com a consulta de notificações, no máximo uma vez por minuto.
+    """
+    agora = datetime.now(timezone.utc)
+    ultima = _ultima_verificacao_parcelas['em']
+    if ultima and (agora - ultima).total_seconds() < 60:
+        return
+    _ultima_verificacao_parcelas['em'] = agora
+    hoje = agora.date()
+    gestores = usuarios_do_perfil('gestor')
+    linhas = db_all(
+        """SELECT i.*, p.number, p.client, p.seller, p.id AS pid FROM installments i
+           JOIN policies p ON p.id = i.policy_id
+           WHERE i.status='Pendente' AND (i.avisoAtraso=0 OR i.avisoVencendo=0)"""
+    )
+    for i in linhas:
+        venc = parse_data(i.get('vencimento'))
+        if not venc:
+            continue
+        dias = (venc.date() - hoje).days
+        rotulo = f"Parcela {i['numero']}/{i['total']} de {formatar_reais(i['valor'])}"
+        if dias < 0 and not i.get('avisoAtraso'):
+            notificar([i.get('seller')] + gestores, 'parcela', f"Parcela atrasada: {i['client']}",
+                      f"{rotulo} da apólice {i['number']} venceu em {venc.strftime('%d/%m/%Y')}.", f"parcelas:{i['pid']}")
+            db_run("UPDATE installments SET avisoAtraso=1, avisoVencendo=1 WHERE id=?", (i['id'],))
+        elif 0 <= dias <= AVISO_PARCELA_DIAS and not i.get('avisoVencendo'):
+            quando = 'hoje' if dias == 0 else f"em {dias} dia(s)"
+            notificar(i.get('seller'), 'parcela', f"Parcela vence {quando}: {i['client']}",
+                      f"{rotulo} da apólice {i['number']} vence em {venc.strftime('%d/%m/%Y')}.", f"parcelas:{i['pid']}")
+            db_run("UPDATE installments SET avisoVencendo=1 WHERE id=?", (i['id'],))
 
 
 # ─────────────────────────────────────────────

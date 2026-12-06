@@ -1657,3 +1657,62 @@ tbody tr:last-child td { border-bottom: none; }
   font-size: 12px;
 }
 .segu-sugestao:hover { background: var(--surface-hover); }
+
+/* ============================================
+   PARCELAS, WHATSAPP E BUSCA GLOBAL
+============================================ */
+.busca-wrap { position: relative; }
+.busca-panel { width: min(440px, calc(100vw - 24px)); }
+.busca-campo { padding: 12px; border-bottom: 1px solid var(--border-light); }
+.busca-campo input { width: 100%; }
+
+.btn-whatsapp {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: var(--radius-sm, 6px);
+  background: #1fa855;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+  text-decoration: none;
+  border: 1px solid #1a9149;
+  white-space: nowrap;
+}
+.btn-whatsapp:hover { background: #1a9149; }
+.btn-whatsapp:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.btn-whatsapp.icone { padding: 5px 7px; }
+.btn-whatsapp.compacto { padding: 6px 10px; }
+.tel-com-wa { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+
+.emit-parcelas .grid3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.emit-parcelas .grid3 > :last-child { grid-column: 1 / -1; }
+.emit-parcelas {
+  margin: 6px 0 14px;
+  padding: 12px;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-md);
+}
+
+.parcelas-topo {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px 20px;
+  margin-bottom: 14px;
+}
+.parcelas-resumo { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; font-size: 13px; color: var(--text-secondary); }
+.parcelas-tabela td { vertical-align: middle; }
+.parcelas-tabela tr.linha-atrasada td { background: var(--red-bg); }
+.parcela-acoes { display: flex; align-items: center; gap: 6px; }
+.btn-mini { padding: 5px 10px; font-size: 12px; }
+.parcelas-form { margin-top: 16px; }
+.parcelas-refazer { margin-top: 16px; font-size: 13px; }
+.parcelas-refazer summary { cursor: pointer; color: var(--text-secondary); }
+.ficha-parcelas.atrasada { color: var(--red); font-weight: 600; }
+
+@media (max-width: 640px) {
+  .emit-parcelas .grid3, .parcelas-form .grid3 { grid-template-columns: 1fr; }
+}
