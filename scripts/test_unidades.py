@@ -45,7 +45,15 @@ confere('apólice e valores não mudam',
         mascara('apólice 0009821-4, franquia R$ 2.500,00, placa ABC-1234'),
         'apólice 0009821-4, franquia R$ 2.500,00, placa ABC-1234')
 
+# Instruções da Segu: foco por perfil, regras de LGPD e guia do sistema
+for perfil in ('vendedor', 'emissao', 'sinistro', 'gestor'):
+    prompt = server.montar_prompt_segu({'name': 'Teste', 'role': perfil}, perfil)
+    confere(f'prompt {perfil} tem o foco do perfil', server.SEGU_FOCO_POR_PERFIL[perfil] in prompt, True)
+    confere(f'prompt {perfil} tem a regra de LGPD', 'LGPD' in prompt, True)
+    confere(f'prompt {perfil} tem o guia do sistema', 'Enviar ao agente' in prompt, True)
+    confere(f'prompt {perfil} proíbe inventar valores', 'Nunca invente' in prompt, True)
+
 if falhas:
     print('ERRO:\n  ' + '\n  '.join(falhas), file=sys.stderr)
     raise SystemExit(1)
-print('OK: validação de CPF e máscara de dados pessoais conferem.')
+print('OK: validação de CPF, máscara de dados pessoais e instruções da Segu conferem.')
