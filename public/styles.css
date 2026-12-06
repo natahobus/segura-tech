@@ -1642,3 +1642,18 @@ tbody tr:last-child td { border-bottom: none; }
   .topbar-user { display: none; }
   .theme-toggle { min-width: 0; padding: 0 8px; }
 }
+
+/* Sugestões rápidas da Segu */
+.segu-sugestoes { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 8px; }
+.segu-sugestao {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--brand);
+  border-radius: 999px;
+  padding: 5px 10px;
+  font-size: 12px;
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+}
+.segu-sugestao:hover { background: var(--surface-hover); }

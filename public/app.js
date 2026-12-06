@@ -2677,7 +2677,38 @@ function seguNovaConversa() {
   seguHistorico = [];
   const container = document.getElementById('seguMessages');
   if (container) container.innerHTML = '';
-  seguAdicionarMensagem('bot', 'Nova conversa iniciada. Pode perguntar sobre seguros.');
+  seguAdicionarMensagem('bot', 'Nova conversa iniciada. Pode perguntar sobre seguros ou sobre o sistema.');
+  seguMostrarSugestoes();
+}
+
+const SEGU_SUGESTOES = {
+  vendedor: ['O que é franquia?', 'Cliente bateu o carro, o que eu peço?', 'Como argumentar a renovação?'],
+  emissao: ['O que conferir antes de emitir?', 'Diferença entre proposta, apólice e endosso', 'Como explicar uma devolução?'],
+  sinistro: ['Documentos para roubo de veículo', 'Quando o B.O. é exigido?', 'Diferença entre perda parcial e total'],
+  gestor: ['Como reduzir devoluções na emissão?', 'Boas práticas para renovação', 'Como distribuir indicações?']
+};
+
+function seguMostrarSugestoes() {
+  const container = document.getElementById('seguMessages');
+  const sugestoes = SEGU_SUGESTOES[currentRole] || [];
+  if (!container || !sugestoes.length) return;
+  const caixa = document.createElement('div');
+  caixa.className = 'segu-sugestoes';
+  sugestoes.forEach(texto => {
+    const botao = document.createElement('button');
+    botao.type = 'button';
+    botao.className = 'segu-sugestao';
+    botao.textContent = texto;
+    botao.onclick = () => {
+      caixa.remove();
+      const input = document.getElementById('seguPergunta');
+      if (input) { input.value = texto; seguAtualizarContador(); }
+      seguEnviar();
+    };
+    caixa.appendChild(botao);
+  });
+  container.appendChild(caixa);
+  container.scrollTop = container.scrollHeight;
 }
 
 function toggleSegu() {
@@ -2685,7 +2716,8 @@ function toggleSegu() {
   seguAberto = !seguAberto;
   panel.style.display = seguAberto ? 'flex' : 'none';
   if (seguAberto && seguHistorico.length === 0) {
-    seguAdicionarMensagem('bot', 'Assistente interno. Pode perguntar sobre seguros.');
+    seguAdicionarMensagem('bot', 'Assistente interno. Pode perguntar sobre seguros ou sobre o sistema.');
+    seguMostrarSugestoes();
   }
   if (seguAberto) {
     setTimeout(() => document.getElementById('seguPergunta')?.focus(), 100);
