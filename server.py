@@ -530,10 +530,13 @@ def init_db():
 # ─────────────────────────────────────────────
 # Auth helpers
 # ─────────────────────────────────────────────
+SESSAO_HORAS = 8  # validade da sessão: uma jornada de trabalho
+
+
 def get_user_by_token(token):
     if not token:
         return None
-    cutoff = (datetime.now(timezone.utc) - timedelta(days=7)).isoformat()
+    cutoff = (datetime.now(timezone.utc) - timedelta(hours=SESSAO_HORAS)).isoformat()
     db_run("DELETE FROM sessions WHERE created_at <= ?", (cutoff,))
     return db_get(
         "SELECT u.* FROM users u JOIN sessions s ON s.user_id=u.id "
