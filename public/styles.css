@@ -1640,7 +1640,12 @@ tbody tr:last-child td { border-bottom: none; }
 @media (max-width: 480px) {
   .topbar-right { gap: 4px; }
   .topbar-user { display: none; }
-  .theme-toggle { min-width: 0; padding: 0 8px; }
+  .theme-toggle { min-width: 0; width: 34px; padding: 0; }
+  .theme-toggle span { display: none; }
+  .notif-btn { width: 34px; }
+  .topbar-right .btn:last-child { padding-left: 10px; padding-right: 10px; }
+  .topbar { gap: 8px; }
+  .topbar-logo > div > div:first-child { display: none; }
 }
 
 /* Sugestões rápidas da Segu */
