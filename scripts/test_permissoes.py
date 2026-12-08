@@ -173,6 +173,7 @@ def main() -> None:
             if password == 'vendas123' or password == 'emissao123' or password == 'sinistro123' or password == 'gestor123':
                 raise AssertionError(f'Senha em texto puro encontrada para {username} no banco.')
 
+
     # ETAPA A: emissão não pode reusar número de apólice já existente
     boundary = '----WebKitFormBoundaryTest123'
     body = (
@@ -379,6 +380,23 @@ def main() -> None:
     assert_status('senha correta durante o bloqueio', status, 429)
     if resp.get('token'):
         raise AssertionError('O login não pode devolver token durante o bloqueio.')
+
+    # Sessão: vale por 8 horas (uma jornada); depois disso o token é recusado.
+    # Fica no fim porque um novo login do gestor encerra a sessão anterior dele.
+    token_sessao = login('gestor', USERS['gestor'])
+    status, _ = request_json('GET', '/api/me', token=token_sessao)
+    assert_status('sessão recém-criada', status, 200)
+    from datetime import datetime, timedelta, timezone
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("UPDATE sessions SET created_at=? WHERE token=?",
+                     ((datetime.now(timezone.utc) - timedelta(hours=7, minutes=50)).isoformat(), token_sessao))
+    status, _ = request_json('GET', '/api/me', token=token_sessao)
+    assert_status('sessão com 7h50 ainda válida', status, 200)
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("UPDATE sessions SET created_at=? WHERE token=?",
+                     ((datetime.now(timezone.utc) - timedelta(hours=8, minutes=10)).isoformat(), token_sessao))
+    status, _ = request_json('GET', '/api/me', token=token_sessao)
+    assert_status('sessão com mais de 8 horas recusada', status, 401)
 
     print('OK: permissões por perfil, segurança e regras de negócio conferem com os critérios esperados.')
 
