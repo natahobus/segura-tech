@@ -14,6 +14,8 @@
 
 O sistema está publicado em **https://segura-tech.onrender.com**. Entre com um dos [perfis de teste](#perfis-de-teste).
 
+**Apresentação (slides no Canva):** https://canva.link/gqp1dhc0pfayied
+
 - Hospedagem no plano gratuito do Render. Depois de 15 minutos sem uso o servidor "dorme", e o primeiro acesso leva cerca de 50 segundos.
 - O disco do plano gratuito não é permanente: a cada reinício o banco volta aos dados de demonstração (`SEED_DEMO_DATA=1`).
 - O assistente Segu só responde quando a variável `OPENROUTER_API_KEY` está configurada no Render.
